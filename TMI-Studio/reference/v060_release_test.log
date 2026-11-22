@@ -1,0 +1,126 @@
+
+=== core ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 529 items
+
+tests\test_active_agent_workflow.py ..                                   [  0%]
+tests\test_agent_chat_tools.py .                                         [  0%]
+tests\test_agent_runtime.py ....                                         [  1%]
+tests\test_auto_agent.py ........                                        [  2%]
+tests\test_auto_agent_safety.py ....                                     [  3%]
+tests\test_browser_agent.py ..........                                   [  5%]
+tests\test_browser_control.py ...........................                [ 10%]
+tests\test_budgets.py ..........                                         [ 12%]
+tests\test_capabilities.py ...........                                   [ 14%]
+tests\test_chat_audio_inspection.py ..                                   [ 14%]
+tests\test_chat_composite_edit.py ..                                     [ 15%]
+tests\test_chat_gui_attach.py .                                          [ 15%]
+tests\test_chat_live_autoconnect.py .                                    [ 15%]
+tests\test_chat_research_flow.py .                                       [ 15%]
+tests\test_chat_split_merge.py ..                                        [ 16%]
+tests\test_chat_video_edit.py ...                                        [ 16%]
+tests\test_cli_spec.py ...                                               [ 17%]
+tests\test_code_assist.py ..s.........                                   [ 19%]
+tests\test_code_workspace.py .......s...........                         [ 23%]
+tests\test_commons_assets.py ...                                         [ 23%]
+tests\test_conversations.py .....                                        [ 24%]
+tests\test_dashboard_snapshot.py .                                       [ 24%]
+tests\test_desktop_control.py .................s                         [ 28%]
+tests\test_diagnostics.py ....                                           [ 29%]
+tests\test_documentary_orchestration.py ...                              [ 29%]
+tests\test_e2e_jagannath.py .                                            [ 29%]
+tests\test_image_gen.py .........                                        [ 31%]
+tests\test_input_manager.py .....                                        [ 32%]
+tests\test_integration_v06.py ....................                       [ 36%]
+tests\test_integrations.py ......                                        [ 37%]
+tests\test_job_recovery.py ....                                          [ 38%]
+tests\test_jobs.py ...                                                   [ 38%]
+tests\test_live_research.py ...                                          [ 39%]
+tests\test_live_script.py ......                                         [ 40%]
+tests\test_live_voice.py .....                                           [ 41%]
+tests\test_local_commands.py ...                                         [ 41%]
+tests\test_manifest_builder.py ...                                       [ 42%]
+tests\test_mcp.py ........                                               [ 44%]
+tests\test_media.py .....                                                [ 44%]
+tests\test_memory_store.py ...............                               [ 47%]
+tests\test_ollama.py ................                                    [ 50%]
+tests\test_output_manager.py ....                                        [ 51%]
+tests\test_persistence.py ......                                         [ 52%]
+tests\test_planning_pipeline.py .........                                [ 54%]
+tests\test_preflight.py ...                                              [ 55%]
+tests\test_production_media.py .......                                   [ 56%]
+tests\test_production_plan.py ...                                        [ 56%]
+tests\test_project_management.py ...                                     [ 57%]
+tests\test_provider_diagnostics.py ..                                    [ 57%]
+tests\test_provider_local_status.py .                                    [ 58%]
+tests\test_providers.py ........                                         [ 59%]
+tests\test_readiness.py ..                                               [ 59%]
+tests\test_render_short.py ..                                            [ 60%]
+tests\test_reviewed_workflow.py ...                                      [ 60%]
+tests\test_safety.py ..........                                          [ 62%]
+tests\test_scheduler.py ..........................                       [ 67%]
+tests\test_streaming.py .............                                    [ 70%]
+tests\test_task_orchestrator.py .....                                    [ 71%]
+tests\test_task_records.py ....                                          [ 71%]
+tests\test_terminal.py ..............................................    [ 80%]
+tests\test_terminal_stream.py ....                                       [ 81%]
+tests\test_timeline.py .....                                             [ 82%]
+tests\test_universal_tasks.py .....                                      [ 83%]
+tests\test_video_gen.py .................                                [ 86%]
+tests\test_video_qc.py ..                                                [ 86%]
+tests\test_vision.py ............                                        [ 89%]
+tests\test_voice.py ............                                         [ 91%]
+tests\test_voice_privacy.py ....                                         [ 92%]
+tests\test_web_api.py .................                                  [ 95%]
+tests\test_web_research.py .......................                       [ 99%]
+tests\test_windows_package.py ..                                         [100%]
+
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============ 526 passed, 3 skipped, 1 warning in 905.81s (0:15:05) ============
+
+=== settings_gui ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collected 1 item
+
+tests\test_settings_connect_flow.py .                                    [100%]
+
+============================== 1 passed in 8.92s ==============================
+
+=== diagnostics_gui ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collected 1 item
+
+tests\test_local_commands_gui.py .                                       [100%]
+
+============================== 1 passed in 5.71s ==============================
+
+=== orchestrator_gui ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collected 1 item
+
+tests\test_task_orchestrator_gui.py .                                    [100%]
+
+============================== 1 passed in 5.31s ==============================
+All Windows test groups passed.

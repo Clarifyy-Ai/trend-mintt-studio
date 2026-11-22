@@ -122,15 +122,14 @@ def test_terminal_is_only_proposed(make):
     assert "terminal_approve" not in names and "terminal_run" not in names
 
 
-def test_missing_key_relays_capability_message(make):
+def test_missing_key_blocks_before_any_model_call(make):
     studio, fake, agent, conv, chat = make([_call("generate_video", {"prompt": "waves"}),
-                                            _say("I can't make videos yet — add RUNWAY_API_KEY.")])
+                                            _say("unused")])
     run = auto_agent.start_run(studio, agent, conv, "make a video of waves", chat)
     v = auto_agent.advance(studio, run["id"])
     assert v["status"] == "done" and v["pending"] is None
-    content = fake.last_tool_content()
-    assert "Can't" in content and "RUNWAY_API_KEY" in content
-    assert v["steps"][0]["status"] == "error"
+    assert fake.chat_bodies == []  # zero tokens spent on a known blocker
+    assert "RUNWAY_API_KEY" in (v.get("final") or v.get("answer") or str(v))
 
 
 def test_multi_tool_sequence_truncation_and_secret_redaction(make, tmp_path):

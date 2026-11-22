@@ -519,6 +519,10 @@ def _vision_tool(name: str, single: bool):
             return {"error": str(exc)}
         cloud = _vision_cloud(studio)
         if cloud is None:
+            from tmi import preflight
+            pf = preflight.check_vision(studio.settings, getattr(studio, "transport", None))
+            if not pf["ok"]:
+                return {"error": "Can't do this yet: " + pf["blocker"]}
             return _vision_call(studio, run, name, call_args)
         n = len(call_args.get("image_paths") or [1])
         est = vision.estimate_cost(studio.settings, cloud, n)
@@ -751,6 +755,95 @@ def _short(value, limit=120) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+# ---------------------------------------------------------------- task records
+START_BLOCK_TYPES = {"capability", "unreachable", "budget", "mock_mode", "missing_key"}
+
+
+def _task(studio, run, state: str | None = None, note: str = "", **fields) -> None:
+    """Best-effort task-record update; recording never breaks a run. Invalid transitions are logged."""
+    from tmi import task_records as tr
+
+    if not run.get("data_dir"):
+        return
+    try:
+        store = tr.store_for(run["data_dir"], _secrets(studio) if studio is not None else None)
+        if state:
+            rec = store.get(run["id"])
+            if rec and state != rec["status"] and not tr.can_transition(rec["status"], state):
+                store.update(run["id"], note=f"skipped invalid transition {rec['status']} -> {state}", **fields)
+                return
+        store.update(run["id"], state=state, note=note, **fields)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _task_create(studio, run, agent, text) -> None:
+    from tmi import task_records as tr
+
+    try:
+        tr.store_for(run["data_dir"], _secrets(studio)).create(
+            run["id"], request=_clean(studio, text), inputs=run.get("allowed_paths") or [],
+            agent=str(agent.get("name") or agent.get("id")), provider=run["provider"])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _resolve_path(studio, p: str) -> str:
+    path = Path(p)
+    if not path.is_absolute():
+        for base in (Path(studio.settings.data_dir), Path(studio.settings.data_dir) / "media"):
+            if (base / path).exists():
+                return str(base / path)
+    return str(path)
+
+
+def _verify(studio, run, call: dict, result: dict) -> None:
+    """Record evidence for a tool result (VERIFYING); model text never substitutes for it."""
+    from tmi import task_records as tr
+
+    try:
+        checks = tr.verify_tool_result(call["name"], result, lambda p: _resolve_path(studio, p))
+    except Exception as exc:  # noqa: BLE001
+        checks = [{"id": f"{call['name']}_verify", "passed": False, "detail": str(exc)[:200]}]
+    if run.get("mode") == "code" and call["name"] == "run_tests" and run.get("tests_passed") is not None:
+        checks = [{"id": "tests", "passed": bool(run["tests_passed"]), "detail": "test result"}]
+    run.setdefault("evidence", []).extend({"tool": call["name"], **c} for c in checks)
+    outputs = [str(p) for p in tr._result_paths(result)] if isinstance(result, dict) else []
+    _task(studio, run, tr.VERIFYING, tools_used=call["name"])
+    for c in checks:
+        _task(studio, run, validation={"tool": call["name"], **c})
+    for o in outputs:
+        _task(studio, run, outputs=Path(o).name)
+    if isinstance(result, dict) and result.get("error"):
+        _task(studio, run, errors={"tool": call["name"], "error": _clean(studio, str(result["error"])[:300])})
+
+
+def _task_final(studio, run) -> None:
+    from tmi import task_records as tr
+
+    _task(studio, run, tr.DELIVERING)
+    status = tr.final_status(run.get("evidence") or [])
+    _task(studio, run, status, final=run.get("final", "")[:2000])
+
+
+def _preflight_block(studio, run, text: str) -> str | None:
+    """Zero-token check of what the request clearly needs. Returns the blocker reply or None."""
+    from tmi import preflight
+
+    try:
+        intents = preflight.request_intents(text, has_images=bool(run.get("allowed_paths")))
+        for intent in intents:
+            res = preflight.check(intent, studio.settings, remaining_usd=_remaining(studio),
+                                  transport=getattr(studio, "transport", None))
+            _task(studio, run, validation={"tool": "preflight", "id": f"preflight_{intent}",
+                                            "passed": res["ok"], "detail": res["blocker"] or "ok"})
+            if not res["ok"] and res["type"] in START_BLOCK_TYPES:
+                return f"Can't do this yet: {res['blocker']} {res['hint']}"
+    except Exception:  # noqa: BLE001 - preflight must never break chat
+        return None
+    return None
+
+
 def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
     """Create a run (history-capped, redacted transcript) and record the user's message."""
     from tmi import providers as prov
@@ -824,6 +917,8 @@ def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str =
     bind(studio)
     RUNS[run["id"]] = run
     _LOCKS[run["id"]] = threading.Lock()
+    run["request_text"] = text
+    _task_create(studio, run, agent, text)
     _persist(run, studio)
     return run
 
@@ -925,6 +1020,7 @@ def _feed(studio, run, call: dict, result: dict) -> None:
         step["ui"] = _clean_obj(studio, ui)
     if new_media:
         step["media"] = new_media
+    _verify(studio, run, call, result)
     _persist(run, studio)
 
 
@@ -946,6 +1042,8 @@ def _run_call(studio, run, call: dict, tools: list) -> bool:
     run["steps"].append({"call_id": call["id"], "name": call["name"],
                          "args": _clean(studio, _short(call["arguments"] or {})), "status": "running", "result": ""})
     tool = by_name.get(call["name"])
+    _task(studio, run, "VALIDATING", plan={"tool": call["name"],
+                                           "args": _clean(studio, _short(call["arguments"] or {}))})
     args = call["arguments"] if isinstance(call["arguments"], dict) else None
     if tool is None or args is None:
         _feed(studio, run, call, {"error": f"Unknown tool or bad arguments: {call['name']}"})
@@ -960,12 +1058,14 @@ def _run_call(studio, run, call: dict, tools: list) -> bool:
         if blocked:
             _feed(studio, run, call, {"error": "Can't do this yet: " + blocked})
             return False
+        _task(studio, run, "EXECUTING")
         try:
             result = tool.handler(studio, run, args)
         except Exception as exc:  # noqa: BLE001
             result = {"error": f"{type(exc).__name__}: {exc}"}
     else:
         agent = studio.db.get_agent(run["agent_id"])
+        _task(studio, run, "EXECUTING")
         with studio.db.message_scope(run["conv_id"]):
             result = agent_runtime.dispatch(studio, agent, call["name"], args)
     if isinstance(result, dict) and "__pause__" in result:
@@ -979,6 +1079,8 @@ def _run_call(studio, run, call: dict, tools: list) -> bool:
         run["pending"] = pause
         run["status"] = "awaiting_approval"
         run["steps"][-1]["status"] = "awaiting_approval"
+        _task(studio, run, "WAITING_FOR_APPROVAL", approvals={"tool": call["name"], "kind": pause["kind"],
+                                                              "id": pause.get("approval_id", ""), "status": "pending"})
         _persist(run, studio)
         return True
     _feed(studio, run, call, result if isinstance(result, dict) else {"result": result})
@@ -997,6 +1099,7 @@ def _finish(studio, run, text: str) -> None:
         studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
     _consume_chat_approval(studio, run)
     run["status"] = "done"
+    _task_final(studio, run)
     _persist(run, studio)
 
 
@@ -1036,9 +1139,11 @@ def cancel(studio, run_id: str) -> dict:
                                           mock=False)
                 _consume_chat_approval(studio, run)
                 run["status"] = "cancelled"
+                _task(studio, run, "CANCELLED", note="stopped by owner")
                 _persist(run, studio)
             elif run["status"] == "interrupted":
                 run["status"] = "cancelled"
+                _task(studio, run, "CANCELLED", note="stopped by owner")
                 _persist(run, studio)
         finally:
             lock.release()
@@ -1056,6 +1161,21 @@ def advance(studio, run_id: str) -> dict:
     with _LOCKS[run_id]:
         if run["status"] != "running":
             return view(run)
+        if run["turns"] == 0 and not run.get("preflight_done"):
+            run["preflight_done"] = True
+            _task(studio, run, "ANALYZING")
+            blocker = _preflight_block(studio, run, run.get("request_text") or "")
+            if blocker:  # answered without any model call (zero tokens)
+                run["final"] = _clean(studio, blocker)
+                with studio.db.message_scope(run["conv_id"]):
+                    studio.db.add_message(run["agent_id"], "assistant", run["final"], mock=False)
+                run["status"] = "done"
+                run["blocked"] = True
+                _task(studio, run, "BLOCKED", note="preflight", errors={"tool": "preflight", "error": run["final"]})
+                _task(studio, run, "DELIVERING")
+                _task(studio, run, "FAILED", final=run["final"])
+                _persist(run, studio)
+                return view(run)
         agent = studio.db.get_agent(run["agent_id"])
         tools = tools_for(agent, run, studio)
         max_turns = run.get("max_turns", MAX_MODEL_TURNS)
@@ -1080,6 +1200,7 @@ def advance(studio, run_id: str) -> dict:
                         _finish(studio, run, f"Stopped after {run['test_runs']} test iterations; tests are "
                                              "still failing. See the last test output in the steps.")
                         return view(run)
+                _task(studio, run, "PLANNING")
                 try:
                     response = _model_turn(studio, run, tools, final)
                 except Exception as exc:  # noqa: BLE001
@@ -1106,6 +1227,7 @@ def advance(studio, run_id: str) -> dict:
                                       + "[Stopped by owner]", mock=False)
             _consume_chat_approval(studio, run)
             run["status"] = "cancelled"
+            _task(studio, run, "CANCELLED", note="stopped by owner")
             _persist(run, studio)
             return view(run)
         except Exception as exc:  # noqa: BLE001
@@ -1116,6 +1238,7 @@ def advance(studio, run_id: str) -> dict:
             stored = (run["final"] + "\n\n" if run["final"] else "") + "Chat failed: " + run["error"]
             with studio.db.message_scope(run["conv_id"]):
                 studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
+            _task(studio, run, "FAILED", errors={"tool": "model", "error": run["error"][:300]})
             _persist(run, studio)
             return view(run)
 
@@ -1141,6 +1264,9 @@ def resolve(studio, run_id: str, decision: str) -> dict:
             approved = studio.db.get_approval(row["id"])["status"] == "granted"
         run["pending"] = None
         run["status"] = "running"
+        _task(studio, run, None, approvals={"tool": call["name"], "kind": pending["kind"],
+                                            "id": pending.get("approval_id", ""),
+                                            "status": "approved" if approved else "denied"})
         if not approved:
             if pending["kind"] == "edit":
                 from tmi import code_workspace
@@ -1152,6 +1278,7 @@ def resolve(studio, run_id: str, decision: str) -> dict:
             run["steps"][-1]["status"] = "denied"
             _persist(run, studio)
             return view(run)
+        _task(studio, run, "EXECUTING")
         try:
             result = _execute_action(studio, run, pending["action"], pending.get("approval_id", ""))
         except Exception as exc:  # noqa: BLE001

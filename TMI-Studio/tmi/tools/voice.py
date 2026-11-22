@@ -55,6 +55,85 @@ AUDIO_MIME = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".
 MAX_AUDIO_BYTES = 100 * 1024 * 1024
 
 
+# ---- privacy (spec 15.4) ------------------------------------------------------------
+PRIVACY_DEFAULTS = {"keep_recordings_days": 0, "prefer_local": True}
+
+
+def privacy_path(settings) -> Path:
+    return Path(settings.data_dir) / "voice_privacy.json"
+
+
+def privacy_settings(settings) -> dict:
+    data = dict(PRIVACY_DEFAULTS)
+    try:
+        raw = json.loads(privacy_path(settings).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            data.update({k: raw[k] for k in PRIVACY_DEFAULTS if k in raw})
+    except (OSError, ValueError):
+        pass
+    return data
+
+
+def save_privacy_settings(settings, update: dict) -> dict:
+    data = privacy_settings(settings)
+    if "keep_recordings_days" in update:
+        days = int(update["keep_recordings_days"])
+        if days < 0 or days > 3650:
+            raise ValueError("keep_recordings_days must be between 0 and 3650")
+        data["keep_recordings_days"] = days
+    if "prefer_local" in update:
+        if not isinstance(update["prefer_local"], bool):
+            raise ValueError("prefer_local must be true or false")
+        data["prefer_local"] = update["prefer_local"]
+    p = privacy_path(settings)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return data
+
+
+def uploads_dir(settings) -> Path:
+    return Path(settings.data_dir) / "media" / "voice" / "uploads"
+
+
+def cleanup_recordings(settings, now: float | None = None) -> int:
+    """Delete uploaded recordings older than the retention window (0 days = all). Returns count."""
+    import time
+    days = int(privacy_settings(settings)["keep_recordings_days"])
+    cutoff = (now if now is not None else time.time()) - days * 86400
+    removed = 0
+    d = uploads_dir(settings)
+    if not d.is_dir():
+        return 0
+    for f in d.iterdir():
+        try:
+            if f.is_file() and f.stat().st_mtime <= cutoff:
+                f.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def after_transcription(settings, path) -> bool:
+    """Delete the recording unless the owner chose to keep recordings. True if deleted."""
+    if int(privacy_settings(settings)["keep_recordings_days"]) > 0:
+        return False
+    try:
+        Path(path).unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def log_safe(meta: dict) -> dict:
+    """Voice logs/metadata never store spoken or transcribed text."""
+    out = dict(meta)
+    for key in ("text", "transcript"):
+        if key in out and out[key]:
+            out[key] = f"[redacted {len(str(out[key]))} chars]"
+    return out
+
+
 # ---- language ---------------------------------------------------------------------
 def detect_language(text: str) -> str:
     """Free heuristic: any Telugu-block character -> 'te', otherwise 'en'."""
@@ -228,7 +307,7 @@ def _write_audio(settings, blob: bytes, ext: str, meta: dict) -> dict:
     path = _voice_dir(settings) / f"{new_stem(meta['provider'])}.{ext}"
     path.write_bytes(blob)
     meta = dict(meta, path=str(path), bytes=len(blob))
-    write_metadata(path, meta)
+    write_metadata(path, log_safe(meta))
     return meta
 
 
@@ -331,7 +410,7 @@ def speak(settings, gate, transport=None, *, text: str, language: str = "auto", 
                               call=lambda: runner(text, dest, voice))
                 meta = {"provider": "sapi", "model": "System.Speech", "voice": voice or "default",
                         "language": lang, "estimated_usd": 0.0, "text": text, "path": str(dest)}
-                write_metadata(dest, meta)
+                write_metadata(dest, log_safe(meta))
                 return meta
             raise ValueError("provider must be auto, elevenlabs, openai or sapi")
         except ValueError:

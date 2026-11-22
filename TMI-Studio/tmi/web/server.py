@@ -169,6 +169,8 @@ def create_app(studio=None) -> FastAPI:
         pass
     app = FastAPI(title="Trend Mintt Studio", docs_url=None, redoc_url=None)
     app.state.studio = studio
+    from tmi.web.routes_tasks import router as _tasks_router; app.include_router(_tasks_router)  # noqa: E702
+    app.include_router(importlib.import_module("tmi.web.routes_budget_voice").build_router(app, studio))
     app.state.local_session = secrets.token_urlsafe(32)
     composite_approval_lock = threading.Lock()
 
@@ -1368,5 +1370,6 @@ def create_app(studio=None) -> FastAPI:
     def index():
         return FileResponse(STATIC_DIR / "index.html")
 
+    app.include_router(__import__("tmi.web.routes_diagnostics", fromlist=["router"]).router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

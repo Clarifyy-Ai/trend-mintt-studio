@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 
+from tmi import budgets
 from tmi.config import Settings
 from tmi.db import Database
 from tmi.errors import ApprovalRequired, BudgetExceeded, ProviderModeError
@@ -116,6 +117,9 @@ class Gate:
                 raise BudgetExceeded(f"Refusing {provider}.{operation}: the approved cap is used up. No request was sent.")
             if self.db.spent_usd() + estimate_usd - self.settings.budget_usd > 1e-9:
                 raise BudgetExceeded(f"Refusing {provider}.{operation}: budget exceeded. No request was sent.")
+            budgets.check(self.settings, self.db, provider=provider, operation=operation,
+                          estimate_usd=estimate_usd, task_id=budgets.task_of(approval, approval_id),
+                          exclude_approval=approval_id, task_extra_usd=charged)
             self._metered_owners[approval_id] = run_id
             reservation_id = self.db.add_ledger(
                 episode_id="", provider=provider, operation=operation,
@@ -185,6 +189,9 @@ class Gate:
                     f"${estimate_usd:.4f} exceeds budget ${self.settings.budget_usd:.4f}. "
                     "No request was sent."
                 )
+            budgets.check(self.settings, self.db, provider=provider, operation=operation,
+                          estimate_usd=estimate_usd, episode_id=episode_id,
+                          task_id=budgets.task_of(approval, approval_id), exclude_approval=approval_id)
             try:
                 result = call()
             except Exception:
