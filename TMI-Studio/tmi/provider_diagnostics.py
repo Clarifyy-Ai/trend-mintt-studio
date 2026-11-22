@@ -55,7 +55,10 @@ def check_provider(settings, transport, provider: str) -> dict:
         if response.status != 200:
             return _failure(provider, response.status)
         body = decode_json(response)
-        items = body.get("value", []) if isinstance(body.get("value"), list) else body.get("models", [])
+        if isinstance(body, list):
+            items = body
+        else:
+            items = body.get("value", []) if isinstance(body.get("value"), list) else body.get("models", [])
         ids = {item.get("model_id") for item in items if isinstance(item, dict)}
         selected = settings.models["eleven_tts"]
         voice = settings.key("ELEVENLABS_VOICE_ID") or "RoLT1qx7XJRXxWSIG5hS"

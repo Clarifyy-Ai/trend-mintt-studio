@@ -2,13 +2,10 @@
 ; Build with: .venv\Scripts\python.exe tools\build_installer.py
 #define AppName "TMI Studio"
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.6.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist-web\TMI Studio"
-#endif
-#ifndef ExtrasDir
-  #define ExtrasDir "..\dist-v0414\TMI Studio 0.4.8"
+  #define SourceDir "..\dist-web-complete\TMI Studio"
 #endif
 #define AppExe "TMI Studio.exe"
 
@@ -36,12 +33,6 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Support folders: only copied if the web build did not already ship them.
-Source: "{#ExtrasDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist
-Source: "{#ExtrasDir}\brand\*";  DestDir: "{app}\brand";  Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist
-Source: "{#ExtrasDir}\config\*"; DestDir: "{app}\config"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist
-Source: "{#ExtrasDir}\docs\*";   DestDir: "{app}\docs";   Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist
-Source: "{#ExtrasDir}\tools\*";  DestDir: "{app}\tools";  Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist
 Source: "..\brand\trend_mintt_icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

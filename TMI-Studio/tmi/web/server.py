@@ -7,11 +7,13 @@ JobRunner, config and integrations. Never returns or logs API key values.
 from __future__ import annotations
 
 import importlib
+import hashlib
 import hmac
 import mimetypes
 import secrets
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -67,14 +69,25 @@ def _setup_tool_modules(studio) -> None:
     """Bind module-level tool state (workspace, research config) to this studio."""
     try:
         from tmi.tools import web_research
-        web_research.configure(settings=studio.settings, gate=studio.gate)
+        search_provider = "tavily" if studio.settings.key_set("TAVILY_API_KEY") else "serper"
+        llm_provider = "openai" if studio.settings.key_set("OPENAI_API_KEY") else \
+            ("gemini" if studio.settings.key_set("GEMINI_API_KEY") else "openai")
+        web_research.configure(settings=studio.settings, gate=studio.gate, transport=studio.transport,
+                               search_provider=search_provider, llm_provider=llm_provider)
     except Exception:
         pass
     try:
         from tmi.tools import code_assist
 
-        def _register(root: str, llm_provider: str = "openai"):
-            code_assist.register_workspace(root, settings=studio.settings, gate=studio.gate, llm_provider=llm_provider)
+        default_llm = "openai" if studio.settings.key_set("OPENAI_API_KEY") else \
+            ("gemini" if studio.settings.key_set("GEMINI_API_KEY") else "openai")
+
+        def _register(root: str, llm_provider: str = ""):
+            chosen = llm_provider or default_llm
+            if chosen not in {"openai", "gemini"}:
+                raise ValueError("Code provider must be OpenAI or Gemini")
+            code_assist.register_workspace(root, settings=studio.settings, gate=studio.gate,
+                                           transport=studio.transport, llm_provider=chosen)
             return {"workspace": str(root)}
 
         TOOL_REGISTRY["code_register_workspace"] = lambda st, body: _register(**(body or {}))
@@ -157,6 +170,7 @@ def create_app(studio=None) -> FastAPI:
     app = FastAPI(title="Trend Mintt Studio", docs_url=None, redoc_url=None)
     app.state.studio = studio
     app.state.local_session = secrets.token_urlsafe(32)
+    composite_approval_lock = threading.Lock()
 
     @app.middleware("http")
     async def local_session_guard(request: Request, call_next):
@@ -196,6 +210,17 @@ def create_app(studio=None) -> FastAPI:
             if row["id"] == conv_id:
                 return row
         raise HTTPException(404, "Unknown conversation")
+
+    def chat_approval_note(agent: dict, conv_id: str, text: str) -> str:
+        return (f"One live chat message with {agent['name']} ({agent['model']}); provisional authorization cap "
+                f"{_input_tag('chat', agent['id'], conv_id, text)}")
+
+    def require_chat_approval(approval_id: str, agent: dict, conv_id: str, text: str) -> None:
+        row = studio.db.get_approval(approval_id) if approval_id else None
+        if not row or row["status"] != "granted" or row["kind"] != "spend" \
+                or row["provider"] != agent["provider"] or row["operation"] != "chat" \
+                or row["note"] != chat_approval_note(agent, conv_id, text):
+            raise HTTPException(400, "Approval does not match this chat request")
 
     @app.exception_handler(ValueError)
     async def _value_error(_req, exc):
@@ -280,6 +305,7 @@ def create_app(studio=None) -> FastAPI:
             key = "OPENAI_API_KEY" if agent["provider"] == "openai" else "GEMINI_API_KEY"
             if not studio.settings.key_set(key):
                 raise HTTPException(400, f"Add {key} in Settings before live chat.")
+            note = chat_approval_note(agent, conv_id, text)
             if not approval_id:
                 amount = chat_estimate_usd(studio, agent, text)
                 remaining = studio.settings.budget_usd - studio.db.spent_usd()
@@ -287,11 +313,9 @@ def create_app(studio=None) -> FastAPI:
                     raise HTTPException(400, "This chat estimate exceeds the remaining budget.")
                 row = studio.gate.request_spend(
                     provider=agent["provider"], operation="chat", amount_usd=amount,
-                    note=f"One live chat message with {agent['name']} ({agent['model']}); provisional authorization cap")
+                    note=note)
                 return {"status": "approval_required", "approval": _approval_view(row)}
-            row = studio.db.get_approval(approval_id)
-            if not row or row["status"] != "granted":
-                raise HTTPException(400, "Approval is not granted")
+            require_chat_approval(approval_id, agent, conv_id, text)
         job_id = studio.enqueue_chat(agent["id"], text, live_approval=approval_id)
         return {"status": "queued", "job_id": job_id}
 
@@ -324,9 +348,7 @@ def create_app(studio=None) -> FastAPI:
                 result = send_message(conv_id, body)  # returns approval_required without queueing
                 if result.get("status") == "approval_required":
                     return result
-            row = studio.db.get_approval(approval_id)
-            if not row or row["status"] != "granted":
-                raise HTTPException(400, "Approval is not granted")
+            require_chat_approval(approval_id, agent, conv_id, text)
         studio.db.select_conversation(agent["id"], conv_id)
         run = auto_agent.start_run(studio, agent, conv_id, text, "ollama" if direct else approval_id)
         job_id = _auto_enqueue(run["id"])
@@ -685,9 +707,7 @@ def create_app(studio=None) -> FastAPI:
                 result = send_message(conv_id, {**body, "text": text})
                 if result.get("status") == "approval_required":
                     return result
-            row = studio.db.get_approval(approval_id)
-            if not row or row["status"] != "granted":
-                raise HTTPException(400, "Approval is not granted")
+            require_chat_approval(approval_id, agent, conv_id, text)
         run = cw.start_coding_run(studio, agent, conv_id, text, "ollama" if direct else approval_id,
                                   int(body.get("max_iterations") or cw.DEFAULT_MAX_ITERATIONS))
         job_id = _auto_enqueue(run["id"])
@@ -695,7 +715,7 @@ def create_app(studio=None) -> FastAPI:
 
     @app.post("/api/conversations/{conv_id}/attachments")
     async def attach(conv_id: str, file: UploadFile = File(...), agent_id: str | None = None):
-        from tmi.chat_files import attach_chat_file
+        from tmi.chat_files import MAX_BYTES, attach_chat_file
 
         agent = agent_or_active(agent_id)
         conversation(agent["id"], conv_id)
@@ -704,7 +724,12 @@ def create_app(studio=None) -> FastAPI:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / name
             with path.open("wb") as handle:
-                shutil.copyfileobj(file.file, handle)
+                copied = 0
+                while chunk := await file.read(1024 * 1024):
+                    copied += len(chunk)
+                    if copied > MAX_BYTES:
+                        raise HTTPException(413, "Attachment exceeds the 512 MB limit")
+                    handle.write(chunk)
             item = attach_chat_file(studio, agent["id"], path)
         return _clean(studio, item)
 
@@ -811,6 +836,7 @@ def create_app(studio=None) -> FastAPI:
                                         data_path=studio.settings.data_dir)
         studio.gate.settings = studio.settings
         studio.jobs.secrets = studio.settings.secret_values()
+        _setup_tool_modules(studio)
         return {"saved": sorted(updates), **get_settings()}
 
     @app.get("/api/ollama")
@@ -873,16 +899,20 @@ def create_app(studio=None) -> FastAPI:
 
     # ---- tools --------------------------------------------------------
     # ---------- mode actions (chat chips) ----------
-    def _paid_step(provider, operation, estimate, approval_id, note):
+    def _paid_step(provider, operation, estimate, approval_id, note, request_text):
         """Return an approval_required response, or None when approval_id is granted."""
         if studio.settings.provider_mode != "live":
             raise HTTPException(400, "Switch Settings > Provider mode to live (and add API keys) to run paid tools.")
+        bound_note = f"{note} {_input_tag(provider, operation, request_text)}"
         if not approval_id:
-            row = studio.gate.request_spend(provider=provider, operation=operation, amount_usd=estimate, note=note)
+            row = studio.gate.request_spend(provider=provider, operation=operation, amount_usd=estimate,
+                                            note=bound_note)
             return {"status": "approval_required", "approval": _approval_view(row)}
         row = studio.db.get_approval(approval_id)
-        if not row or row["status"] != "granted":
-            raise HTTPException(400, "Approval is not granted")
+        if not row or row["status"] != "granted" or row["kind"] != "spend" \
+                or row["provider"] != provider or row["operation"] != operation or row["note"] != bound_note \
+                or float(row["amount_usd"] or 0) < float(estimate):
+            raise HTTPException(400, "Approval does not match this request")
         return None
 
     def _call(name, body):
@@ -916,42 +946,68 @@ def create_app(studio=None) -> FastAPI:
                     return {"ok": False, "text": "Error: " + str(rec.get("error"))}
                 return _clean(studio, {"terminal": rec["command"]})
             if mode == "image":
-                est = _call("image_estimate_cost", {"provider": "openai", "n": 1})["estimated_usd"]
-                gate_resp = _paid_step("openai", "image_generate", est, approval_id, f"Generate 1 image: {text[:80]}")
+                image_provider = "openai" if studio.settings.key_set("OPENAI_API_KEY") else "gemini"
+                est = _call("image_estimate_cost", {"provider": image_provider, "n": 1})["estimated_usd"]
+                gate_resp = _paid_step(image_provider, "image_generate", est, approval_id,
+                                       f"Generate 1 image with {image_provider}: {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
-                return _clean(studio, _call("image_generate", {"prompt": text, "approval_id": approval_id}))
+                return _clean(studio, _call("image_generate", {"prompt": text, "provider": image_provider,
+                                                            "approval_id": approval_id}))
             if mode == "video":
-                est = _call("video_estimate_cost", {"provider": "runway"})["estimated_usd"]
-                gate_resp = _paid_step("runway", "text_to_video", est, approval_id, f"Generate 5s video: {text[:80]}")
+                video_provider = "runway" if studio.settings.key_set("RUNWAY_API_KEY") else "kling"
+                est = _call("video_estimate_cost", {"provider": video_provider})["estimated_usd"]
+                gate_resp = _paid_step(video_provider, "text_to_video", est, approval_id,
+                                       f"Generate 5s video with {video_provider}: {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
-                return _clean(studio, _call("video_text_to_video", {"prompt": text, "approval_id": approval_id}))
+                return _clean(studio, _call("video_text_to_video", {"prompt": text, "provider": video_provider,
+                                                            "approval_id": approval_id}))
             from tmi import providers as prov
-            local_llm = prov.use_ollama_directly(studio.settings, "openai")
-            if mode == "research" and local_llm:
+            code_provider = "openai" if studio.settings.key_set("OPENAI_API_KEY") else \
+                ("gemini" if studio.settings.key_set("GEMINI_API_KEY") else "openai")
+            local_llm = prov.use_ollama_directly(studio.settings, code_provider)
+            from tmi.tools import web_research
+            research_tool = web_research._wr()
+            search_provider = research_tool.search_provider
+            research_llm = research_tool.llm_provider
+            local_research_llm = prov.use_ollama_directly(studio.settings, research_llm)
+            if mode == "research" and local_research_llm:
                 # Only the search API is paid; the summary uses local Ollama at $0.
-                gate_resp = _paid_step("tavily", "search", 0.02, approval_id,
-                                       f"Web search (summary by local Ollama, free): {text[:80]}")
+                gate_resp = _paid_step(search_provider, "search", 0.02, approval_id,
+                                       f"Web search (summary by local Ollama, free): {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
                 return _clean(studio, _call("web_answer", {"question": text, "search_approval_id": approval_id,
                                                           "llm_approval_id": ""}))
             if mode == "research":
+                parent_note = f"Web search + AI summary with sources: {text[:80]}"
                 gate_resp = _paid_step("research", "web_answer", 0.05, approval_id,
-                                       f"Web search + AI summary with sources: {text[:80]}")
+                                       parent_note, text)
                 if gate_resp:
                     return gate_resp
-                # The user approved the total once; split it into the two gated parts.
-                s_row = studio.gate.request_spend(provider="tavily", operation="search", amount_usd=0.02,
-                                                  note=f"Part of approval {approval_id}")
-                l_row = studio.gate.request_spend(provider="openai", operation="chat", amount_usd=0.03,
-                                                  note=f"Part of approval {approval_id}")
-                studio.gate.grant(s_row["id"])
-                studio.gate.grant(l_row["id"])
-                studio.gate.deny(approval_id)  # parent replaced by its parts; cannot be reused
-                return _clean(studio, _call("web_answer", {"question": text, "search_approval_id": s_row["id"],
-                                                          "llm_approval_id": l_row["id"]}))
+                # Claim the parent once before issuing two provider-specific approvals.
+                with composite_approval_lock:
+                    parent = studio.db.get_approval(approval_id)
+                    expected = f"{parent_note} {_input_tag('research', 'web_answer', text)}"
+                    if not parent or parent["status"] != "granted" or parent["note"] != expected:
+                        raise HTTPException(400, "Research approval was already used")
+                    studio.db.set_approval_status(approval_id, "consumed")
+                    s_row = studio.gate.request_spend(provider=search_provider, operation="search", amount_usd=0.02,
+                                                      note=f"Part of approval {approval_id}")
+                    l_row = studio.gate.request_spend(provider=research_llm, operation="web_answer", amount_usd=0.03,
+                                                      note=f"Part of approval {approval_id}")
+                    studio.gate.grant(s_row["id"])
+                    studio.gate.grant(l_row["id"])
+                try:
+                    return _clean(studio, _call("web_answer", {"question": text,
+                                                              "search_approval_id": s_row["id"],
+                                                              "llm_approval_id": l_row["id"]}))
+                finally:
+                    for child in (s_row, l_row):
+                        current = studio.db.get_approval(child["id"])
+                        if current and current["status"] == "granted":
+                            studio.gate.deny(child["id"])
             if mode == "code":
                 if text.lower().startswith("/workspace "):
                     return _call("code_register_workspace", {"root": text[11:].strip().strip('"')})
@@ -959,7 +1015,8 @@ def create_app(studio=None) -> FastAPI:
                     return _clean(studio, _call("code_run_tests", {"command": text[5:].strip() or "pytest -q"}))
                 if local_llm:
                     return _clean(studio, _call("code_propose_fix", {"issue_text": text, "approval_id": ""}))
-                gate_resp = _paid_step("openai", "code_propose_fix", 0.05, approval_id, f"Propose a code fix: {text[:80]}")
+                gate_resp = _paid_step(code_provider, "code_propose_fix", 0.05, approval_id,
+                                       f"Propose a code fix with {code_provider}: {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
                 return _clean(studio, _call("code_propose_fix", {"issue_text": text, "approval_id": approval_id}))
@@ -993,7 +1050,7 @@ def create_app(studio=None) -> FastAPI:
                     if cap > studio.settings.budget_usd - studio.db.spent_usd():
                         raise HTTPException(400, "This browser task cap exceeds the remaining budget.")
                 gate_resp = _paid_step(agent["provider"], "browser_task", cap, approval_id,
-                                       f"Browser task (up to {max_steps} AI steps with {agent['name']}): {text[:80]}")
+                                       f"Browser task (up to {max_steps} AI steps with {agent['name']}): {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
                 job_id = browser_agent.enqueue_task(studio, text, approval_id, max_steps=max_steps,
@@ -1070,6 +1127,16 @@ def create_app(studio=None) -> FastAPI:
     def _voice_opts(names) -> dict:
         return {k: v for k, v in (app.state.voice_options or {}).items() if k in names}
 
+    def _input_tag(*parts: str) -> str:
+        digest = hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+        return f"[input:{digest}]"
+
+    def _require_input_approval(approval_id: str, provider: str, operation: str, tag: str) -> None:
+        row = studio.db.get_approval(approval_id) if approval_id else None
+        if not row or row["status"] != "granted" or row["kind"] != "spend" or row["provider"] != provider \
+                or row["operation"] != operation or not str(row.get("note") or "").endswith(tag):
+            raise HTTPException(400, "Approval does not match this request; request a new approval")
+
     @app.post("/api/voice/transcribe")
     async def voice_transcribe(file: UploadFile | None = File(default=None), upload_id: str = "",
                                approval_id: str = "", language: str = ""):
@@ -1081,23 +1148,35 @@ def create_app(studio=None) -> FastAPI:
                 raise HTTPException(400, "Unsupported audio type")
             upload_id = secrets.token_hex(8)
             dest = _voice_upload_dir() / f"{upload_id}{suffix}"
-            with dest.open("wb") as handle:
-                shutil.copyfileobj(file.file, handle)
+            try:
+                with dest.open("wb") as handle:
+                    copied = 0
+                    while chunk := await file.read(1024 * 1024):
+                        copied += len(chunk)
+                        if copied > voice.MAX_AUDIO_BYTES:
+                            raise HTTPException(413, "Audio exceeds the 100 MB limit")
+                        handle.write(chunk)
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
         if not upload_id.isalnum():
             raise HTTPException(400, "Upload audio first")
         found = [p for p in _voice_upload_dir().glob(f"{upload_id}.*")]
         if not found:
             raise HTTPException(404, "Unknown upload")
         provider = _voice_paid_provider("stt")
+        with found[0].open("rb") as handle:
+            audio_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+        tag = _input_tag("transcribe", provider or "local", audio_hash, language)
         if provider and not approval_id:
             est = voice.estimate_cost(studio.settings, "transcribe", provider)
             row = studio.gate.request_spend(provider=provider, operation="transcribe", amount_usd=est,
-                                            note="Transcribe a voice message")
+                                            note=f"Transcribe a voice message {tag}")
             return {"status": "approval_required", "approval": _approval_view(row), "upload_id": upload_id}
         if approval_id:
-            row = studio.db.get_approval(approval_id)
-            if not row or row["status"] != "granted":
-                raise HTTPException(400, "Approval is not granted")
+            if not provider:
+                raise HTTPException(400, "No paid transcription provider is configured")
+            _require_input_approval(approval_id, provider, "transcribe", tag)
         try:
             res = voice.transcribe(studio.settings, studio.gate, app.state.voice_transport,
                                    audio_path=str(found[0]), language=language or None,
@@ -1120,15 +1199,16 @@ def create_app(studio=None) -> FastAPI:
             raise HTTPException(400, "Nothing to speak")
         approval_id = str(body.get("approval_id") or "")
         provider = _voice_paid_provider("tts")
+        tag = _input_tag("speak", provider or "sapi", text)
         if provider and not approval_id:
             est = voice.estimate_cost(studio.settings, "speak", provider, text)
             row = studio.gate.request_spend(provider=provider, operation="tts", amount_usd=est,
-                                            note=f"Read a reply aloud ({len(text)} chars)")
+                                            note=f"Read a reply aloud ({len(text)} chars) {tag}")
             return {"status": "approval_required", "approval": _approval_view(row)}
         if approval_id:
-            row = studio.db.get_approval(approval_id)
-            if not row or row["status"] != "granted":
-                raise HTTPException(400, "Approval is not granted")
+            if not provider:
+                raise HTTPException(400, "No paid speech provider is configured")
+            _require_input_approval(approval_id, provider, "tts", tag)
         try:
             res = voice.speak(studio.settings, studio.gate, app.state.voice_transport, text=text,
                               provider=provider if (provider and approval_id) else "sapi",
@@ -1148,20 +1228,33 @@ def create_app(studio=None) -> FastAPI:
     @app.post("/api/vision")
     def vision_describe(body: dict = Body(...)):
         from tmi.tools import vision
+        from tmi.chat_files import list_chat_files
 
         rel = str(body.get("path") or "")
         question = str(body.get("question") or "Describe this image.").strip()
+        conv_id = str(body.get("conversation_id") or "")
+        agent = agent_or_active(body.get("agent_id"))
+        conversation(agent["id"], conv_id)
         root = studio.settings.data_dir.resolve()
         target = (root / rel).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()
-        if not target.is_relative_to(root / "chat_files") and not target.is_relative_to(root / "media"):
+        allowed = {Path(item["path"]).resolve() for item in list_chat_files(studio, agent["id"], conv_id)
+                   if item.get("kind") == "image"}
+        if target not in allowed:
             raise HTTPException(400, "Pick an image attached to this chat")
         approval_id = str(body.get("approval_id") or "")
         cloud = auto_agent._vision_cloud(studio)
+        with target.open("rb") as handle:
+            image_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+        tag = _input_tag("vision_analyze", cloud or "ollama", image_hash, question)
         if cloud and not approval_id:
             row = studio.gate.request_spend(provider=cloud, operation="vision_analyze",
                                             amount_usd=vision.estimate_cost(studio.settings, cloud, 1),
-                                            note=f"Describe an image: {question[:80]}")
+                                            note=f"Describe an image: {question[:80]} {tag}")
             return {"status": "approval_required", "approval": _approval_view(row)}
+        if approval_id:
+            if not cloud:
+                raise HTTPException(400, "No paid vision provider is configured")
+            _require_input_approval(approval_id, cloud, "vision_analyze", tag)
         try:
             res = vision.analyze_image(studio.settings, studio.gate, getattr(studio, "transport", None),
                                        image_paths=[str(target)], question=question,
@@ -1204,7 +1297,9 @@ def create_app(studio=None) -> FastAPI:
 
     @app.post("/api/memory/settings")
     def memory_settings(body: dict = Body(...)):
-        auto_agent.set_memory_enabled(studio, bool(body.get("enabled")))
+        if not isinstance(body.get("enabled"), bool):
+            raise HTTPException(400, "enabled must be true or false")
+        auto_agent.set_memory_enabled(studio, body["enabled"])
         return {"enabled": auto_agent.memory_enabled(studio)}
 
     # ---- schedules --------------------------------------------------------
@@ -1223,6 +1318,8 @@ def create_app(studio=None) -> FastAPI:
     @app.post("/api/schedules")
     def schedules_create(body: dict = Body(...)):
         try:
+            if "enabled" in body and not isinstance(body["enabled"], bool):
+                raise HTTPException(400, "enabled must be true or false")
             return sched.store.create(str(body.get("name") or ""), str(body.get("prompt") or ""),
                                       str(body.get("schedule") or ""), float(body.get("max_cost_usd") or 0),
                                       bool(body.get("enabled", True)))
@@ -1261,7 +1358,9 @@ def create_app(studio=None) -> FastAPI:
     @app.post("/api/desktop/session")
     def desktop_session_set(body: dict = Body(...)):
         from tmi.tools import desktop_control
-        desktop_control.get_controller().set_allow_session(bool(body.get("allow")))
+        if not isinstance(body.get("allow"), bool):
+            raise HTTPException(400, "allow must be true or false")
+        desktop_control.get_controller().set_allow_session(body["allow"])
         return desktop_session()
 
     # ---- static UI ----------------------------------------------------

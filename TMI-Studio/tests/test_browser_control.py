@@ -71,6 +71,13 @@ def test_handoff_timeout_and_cancel():
         q.create("bogus", "x")
 
 
+def test_secret_field_metadata_detection():
+    assert bc.BrowserSession._secret_meta({"type": "password"})
+    assert bc.BrowserSession._secret_meta({"autocomplete": "one-time-code"})
+    assert bc.BrowserSession._secret_meta({"name": "credit_card_number"})
+    assert not bc.BrowserSession._secret_meta({"name": "search", "type": "text"})
+
+
 def test_tool_registry_shape():
     names = {t["name"] for t in bc.TOOLS}
     assert {"browser_open", "browser_snapshot", "browser_screenshot", "browser_click", "browser_type",
@@ -204,6 +211,23 @@ def test_snapshot_masks_password_and_secret_not_returned(session, server):
     assert next(e for e in snap2["elements"] if e["ref"] == pw["ref"])["value"] == "********"
     shot = session.screenshot()
     assert shot["path"].endswith(".png")
+
+
+@needs_browser
+def test_direct_browser_type_refuses_password_and_blank_click_approval(session, server):
+    session.open(server)
+    snap = session.snapshot()
+    pw = next(e for e in snap["elements"] if e.get("type") == "password")
+    with pytest.raises(bc.BrowserError, match="direct user handoff"):
+        session.type(pw["ref"], SECRET, secret=True)
+    button = next(e for e in snap["elements"] if e.get("text") == "Log in")
+    stop = threading.Event()
+    _answer(session.handoff, {"confirm": ""}, stop)
+    try:
+        with pytest.raises(bc.BrowserError, match="did not approve"):
+            session.click(button["ref"])
+    finally:
+        stop.set()
 
 
 @needs_browser

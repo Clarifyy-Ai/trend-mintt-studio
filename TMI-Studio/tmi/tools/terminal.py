@@ -243,43 +243,46 @@ class TerminalManager:
         return dict(record)
 
     def approve(self, cmd_id: str) -> dict:
-        record = self._require(cmd_id)
-        if record["status"] == "blocked":
-            raise PermissionError("Command is blocked as destructive and cannot be approved.")
-        if record["status"] != "pending":
-            raise ValueError(f"Command is '{record['status']}', not pending.")
-        record["status"] = "approved"
-        record["approved_at"] = _now()
-        record.pop("reapproval_required", None)
-        self._save_open()
+        with self._lock:
+            record = self._require(cmd_id)
+            if record["status"] == "blocked":
+                raise PermissionError("Command is blocked as destructive and cannot be approved.")
+            if record["status"] != "pending":
+                raise ValueError(f"Command is '{record['status']}', not pending.")
+            record["status"] = "approved"
+            record["approved_at"] = _now()
+            record.pop("reapproval_required", None)
+            self._save_open()
         self._log(record, "approve")
         return dict(record)
 
     def deny(self, cmd_id: str) -> dict:
-        record = self._require(cmd_id)
-        if record["status"] in ("pending", "approved"):
-            record["status"] = "denied"
-            record["denied_at"] = _now()
-            self._save_open()
-            self._log(record, "deny")
+        with self._lock:
+            record = self._require(cmd_id)
+            if record["status"] in ("pending", "approved"):
+                record["status"] = "denied"
+                record["denied_at"] = _now()
+                self._save_open()
+                self._log(record, "deny")
         return dict(record)
 
     def run(self, cmd_id: str, timeout: float | None = None) -> dict:
-        record = self._require(cmd_id)
-        if record["risk"] == "blocked" or record["status"] == "blocked":
-            raise PermissionError("Blocked command; it will never run.")
-        if record["status"] != "approved":
-            raise PermissionError(f"Command is '{record['status']}'; it must be approved before it runs.")
-        if record["cwd"] and not Path(record["cwd"]).is_dir():
-            raise ValueError(f"cwd no longer exists: {record['cwd']}")
+        with self._lock:
+            record = self._require(cmd_id)
+            if record["risk"] == "blocked" or record["status"] == "blocked":
+                raise PermissionError("Blocked command; it will never run.")
+            if record["status"] != "approved":
+                raise PermissionError(f"Command is '{record['status']}'; it must be approved before it runs.")
+            if record["cwd"] and not Path(record["cwd"]).is_dir():
+                raise ValueError(f"cwd no longer exists: {record['cwd']}")
+            record["status"] = "running"
+            self._save_open()  # a running command is never re-offered after restart
         try:
             timeout = float(timeout) if timeout else DEFAULT_TIMEOUT
         except (TypeError, ValueError):
             timeout = DEFAULT_TIMEOUT
         timeout = max(1.0, min(timeout, MAX_TIMEOUT))
         argv = build_argv(record["shell"], record["command"])
-        record["status"] = "running"
-        self._save_open()  # a running command is never re-offered after restart
         started = time.monotonic()
         timed_out = False
         try:

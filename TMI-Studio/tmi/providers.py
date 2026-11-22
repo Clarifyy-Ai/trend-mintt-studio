@@ -43,7 +43,8 @@ def _estimate(settings: Settings, name: str) -> float:
     return float(value)
 
 
-def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model: str, approval_id: str, episode_id: str = "") -> dict:
+def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model: str, approval_id: str,
+                episode_id: str = "", operation: str = "chat") -> dict:
     _require_live(settings)
     _key(settings, "OPENAI_API_KEY")
     spec = PROVIDERS["openai_chat"]
@@ -72,7 +73,7 @@ def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model:
 
     return gate.run_paid(
         provider="openai",
-        operation="chat",
+        operation=operation,
         estimate_usd=estimate,
         approval_id=approval_id,
         episode_id=episode_id,
@@ -80,7 +81,8 @@ def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model:
     )
 
 
-def gemini_text(settings, gate: Gate, transport, *, prompt: str, model: str, approval_id: str, episode_id: str = "") -> dict:
+def gemini_text(settings, gate: Gate, transport, *, prompt: str, model: str, approval_id: str,
+                episode_id: str = "", operation: str = "chat") -> dict:
     _require_live(settings)
     _key(settings, "GEMINI_API_KEY")
     model = model or PROVIDERS["gemini_chat"]["model"]
@@ -104,7 +106,7 @@ def gemini_text(settings, gate: Gate, transport, *, prompt: str, model: str, app
 
     return gate.run_paid(
         provider="gemini",
-        operation="chat",
+        operation=operation,
         estimate_usd=_estimate(settings, "gemini_chat"),
         approval_id=approval_id,
         episode_id=episode_id,
@@ -683,9 +685,10 @@ def llm_text(settings, gate: Gate, transport, *, provider: str, prompt: str, mod
         try:
             if provider == "gemini":
                 return gemini_text(settings, gate, transport, prompt=prompt, model=model,
-                                   approval_id=approval_id, episode_id=episode_id)
+                                   approval_id=approval_id, episode_id=episode_id, operation=operation)
             return openai_chat(settings, gate, transport, messages=[{"role": "user", "content": prompt}],
-                               model=model, approval_id=approval_id, episode_id=episode_id)
+                               model=model, approval_id=approval_id, episode_id=episode_id,
+                               operation=operation)
         except Exception as exc:  # noqa: BLE001
             reason = fallback_reason(exc)
             if not reason or not fallback_enabled(settings):
@@ -708,7 +711,7 @@ def _stream_transport(transport):
 
 
 def openai_chat_stream(settings, gate: Gate, stream_transport, *, messages: list[dict], model: str,
-                       approval_id: str, on_token, episode_id: str = "") -> dict:
+                       approval_id: str, on_token, episode_id: str = "", operation: str = "chat") -> dict:
     """Streams chat completions (SSE). Same gate + ledger as openai_chat."""
     from tmi.streaming import openai_stream
 
@@ -730,12 +733,12 @@ def openai_chat_stream(settings, gate: Gate, stream_transport, *, messages: list
             actual = openai_estimate_usd(int(usage["prompt_tokens"]), int(usage["completion_tokens"]))
         return {**result, "model": model, "actual_usd": actual}
 
-    return gate.run_paid(provider="openai", operation="chat", estimate_usd=estimate, approval_id=approval_id,
+    return gate.run_paid(provider="openai", operation=operation, estimate_usd=estimate, approval_id=approval_id,
                          episode_id=episode_id, call=call)
 
 
 def gemini_text_stream(settings, gate: Gate, stream_transport, *, prompt: str, model: str, approval_id: str,
-                       on_token, episode_id: str = "") -> dict:
+                       on_token, episode_id: str = "", operation: str = "chat") -> dict:
     """Streams streamGenerateContent?alt=sse. Same gate + ledger as gemini_text."""
     from tmi.streaming import gemini_stream
 
@@ -753,7 +756,7 @@ def gemini_text_stream(settings, gate: Gate, stream_transport, *, prompt: str, m
             raise ProviderError("Gemini returned no text parts. Nothing was filled in.")
         return {**result, "model": model}
 
-    return gate.run_paid(provider="gemini", operation="chat", estimate_usd=_estimate(settings, "gemini_chat"),
+    return gate.run_paid(provider="gemini", operation=operation, estimate_usd=_estimate(settings, "gemini_chat"),
                          approval_id=approval_id, episode_id=episode_id, call=call)
 
 
@@ -795,9 +798,11 @@ def llm_text_stream(settings, gate: Gate, stream_transport, *, provider: str, pr
         try:
             if provider == "gemini":
                 return gemini_text_stream(settings, gate, stream_transport, prompt=prompt, model=model,
-                                          approval_id=approval_id, on_token=tap, episode_id=episode_id)
+                                          approval_id=approval_id, on_token=tap, episode_id=episode_id,
+                                          operation=operation)
             return openai_chat_stream(settings, gate, stream_transport, messages=[{"role": "user", "content": prompt}],
-                                      model=model, approval_id=approval_id, on_token=tap, episode_id=episode_id)
+                                      model=model, approval_id=approval_id, on_token=tap, episode_id=episode_id,
+                                      operation=operation)
         except Exception as exc:  # noqa: BLE001
             reason = fallback_reason(exc)
             if emitted or not reason or not fallback_enabled(settings):

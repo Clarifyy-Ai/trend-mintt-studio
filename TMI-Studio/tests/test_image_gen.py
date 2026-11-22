@@ -28,8 +28,8 @@ def env(tmp_path):
     db.close()
 
 
-def _granted(gate, provider, amount=1.0):
-    row = gate.request_spend(provider=provider, operation="image", amount_usd=amount)
+def _granted(gate, provider, amount=1.0, operation="image_generate"):
+    row = gate.request_spend(provider=provider, operation=operation, amount_usd=amount)
     gate.grant(row["id"])
     return row["id"]
 
@@ -53,13 +53,28 @@ def test_no_request_without_approval(env):
     fake = Fake()
     with pytest.raises(ApprovalRequired):
         image_gen.generate(settings, gate, fake, prompt="a cat")
-    pending = gate.request_spend(provider="openai", operation="image", amount_usd=1)["id"]
+    pending = gate.request_spend(provider="openai", operation="image_generate", amount_usd=1)["id"]
     with pytest.raises(ApprovalRequired):
         image_gen.generate(settings, gate, fake, prompt="a cat", approval_id=pending)
     small = _granted(gate, "openai", amount=0.01)
     with pytest.raises(BudgetExceeded):
         image_gen.generate(settings, gate, fake, prompt="a cat", approval_id=small)
     assert fake.calls == []
+
+
+def test_reference_upload_refuses_unregistered_file(env, tmp_path):
+    settings, _, gate = env
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    fake = Fake()
+    with pytest.raises(ValueError, match="outside the registered"):
+        image_gen.edit(settings, gate, fake, image_path=str(outside), prompt="change color",
+                       approval_id=_granted(gate, "openai", operation="image_edit"))
+    with pytest.raises(ValueError, match="outside the registered"):
+        image_gen.generate(settings, gate, fake, prompt="reference", provider="gemini",
+                           reference_image=str(outside), approval_id=_granted(gate, "gemini"))
+    assert fake.calls == []
+    assert image_gen.validate_reference_image(settings, str(outside), [outside]) == outside.resolve()
 
 
 def test_mock_mode_refuses(tmp_path):
@@ -102,7 +117,8 @@ def test_model_id_configurable(env, monkeypatch):
 
 def test_gemini_generate_with_reference(env, tmp_path):
     settings, db, gate = env
-    ref = tmp_path / "ref.png"
+    ref = settings.data_dir / "ref.png"
+    ref.parent.mkdir(parents=True, exist_ok=True)
     ref.write_bytes(PNG)
     fake = Fake(_json({"candidates": [{"content": {"parts": [
         {"text": "here"}, {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(PNG).decode()}}]}}]}))
@@ -116,11 +132,12 @@ def test_gemini_generate_with_reference(env, tmp_path):
 
 def test_edit_uses_multipart(env, tmp_path):
     settings, db, gate = env
-    src = tmp_path / "in.png"
+    src = settings.data_dir / "in.png"
+    src.parent.mkdir(parents=True, exist_ok=True)
     src.write_bytes(PNG)
     fake = Fake(_json({"data": [{"b64_json": base64.b64encode(PNG).decode()}]}))
     result = image_gen.edit(settings, gate, fake, image_path=str(src), prompt="make it blue",
-                            approval_id=_granted(gate, "openai"))
+                            approval_id=_granted(gate, "openai", operation="image_edit"))
     call = fake.calls[0]
     assert call["url"].endswith("/images/edits")
     assert call["headers"]["Content-Type"].startswith("multipart/form-data")

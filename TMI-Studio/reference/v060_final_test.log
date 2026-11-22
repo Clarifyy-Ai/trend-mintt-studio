@@ -1,0 +1,33 @@
+
+=== core ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 498 items
+
+tests\test_active_agent_workflow.py ..                                   [  0%]
+tests\test_agent_chat_tools.py .                                         [  0%]
+tests\test_agent_runtime.py ....                                         [  1%]
+tests\test_auto_agent.py ........                                        [  3%]
+tests\test_auto_agent_safety.py ....                                     [  3%]
+tests\test_browser_agent.py ..........                                   [  5%]
+tests\test_browser_control.py ...........................                [ 11%]
+tests\test_capabilities.py ...........                                   [ 13%]
+tests\test_chat_audio_inspection.py ..                                   [ 13%]
+tests\test_chat_composite_edit.py ..                                     [ 14%]
+tests\test_chat_gui_attach.py .                                          [ 14%]
+tests\test_chat_live_autoconnect.py .                                    [ 14%]
+tests\test_chat_research_flow.py .                                       [ 14%]
+tests\test_chat_split_merge.py ..                                        [ 15%]
+tests\test_chat_video_edit.py ...                                        [ 15%]
+tests\test_cli_spec.py ...                                               [ 16%]
+tests\test_code_assist.py ..s.........                                   [ 18%]
+tests\test_code_workspace.py .......s...........                         [ 22%]
+tests\test_commons_assets.py ...                                         [ 23%]
+tests\test_conversations.py .....                                        [ 24%]
+tests\test_dashboard_snapshot.py .                                       [ 24%]
+tests\test_desktop_control.py .................s                         [ 28%]
+tests\test_documentary_orchestration.py ...                              [ 28%]

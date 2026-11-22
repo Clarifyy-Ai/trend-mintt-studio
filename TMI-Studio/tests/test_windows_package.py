@@ -1,0 +1,35 @@
+"""Release assembly contract: missing runtime files and private data fail closed."""
+
+from pathlib import Path
+
+import pytest
+
+from tools import assemble_windows_release as package
+
+
+def _fake_complete(root: Path) -> None:
+    for name in package.REQUIRED_FILES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test")
+
+
+def test_package_requires_runtime_files(tmp_path, monkeypatch):
+    _fake_complete(tmp_path)
+    monkeypatch.setattr(package, "_check_tool", lambda _path: None)
+    assert len(package.validate_package(tmp_path)) == len(package.REQUIRED_FILES)
+    (tmp_path / "tools" / "ffprobe.exe").unlink()
+    with pytest.raises(RuntimeError, match="ffprobe.exe"):
+        package.validate_package(tmp_path)
+
+
+def test_package_rejects_owner_secrets_but_allows_certifi_ca(tmp_path, monkeypatch):
+    _fake_complete(tmp_path)
+    monkeypatch.setattr(package, "_check_tool", lambda _path: None)
+    ca = tmp_path / "_internal" / "certifi" / "cacert.pem"
+    ca.parent.mkdir(parents=True)
+    ca.write_text("public certificate bundle", encoding="utf-8")
+    package.validate_package(tmp_path)
+    (tmp_path / ".env").write_text("SECRET=test", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Private file"):
+        package.validate_package(tmp_path)

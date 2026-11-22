@@ -35,7 +35,7 @@ Linux, from this folder:
 
 `run_tmi.bat` and `run_tmi.sh` open the desktop window.
 
-## Web app (0.5.0)
+## Web app (0.6.0)
 
 Start the web UI (opens a desktop window; the server listens on 127.0.0.1 only):
 
@@ -51,7 +51,15 @@ Or run `TMI Studio.exe` from the built `dist-web\TMI Studio\` folder. To build i
 .venv\Scripts\python.exe -m PyInstaller "TMI Studio.spec" --noconfirm --distpath dist-web --workpath build-web
 ```
 
-Then copy the `assets`, `brand`, `config`, `docs` and `tools` (FFmpeg) folders next to the new `TMI Studio.exe`.
+Assemble the complete Windows folder before testing or building an installer:
+
+```powershell
+.venv\Scripts\python.exe tools\assemble_windows_release.py
+.venv\Scripts\python.exe tools\assemble_windows_release.py --check
+```
+
+Run the executable in `dist-web-complete\TMI Studio\`. The raw `dist-web` build
+may lack FFmpeg and the FriBiDi DLL needed for Telugu rendering.
 
 Browser features need Chromium for Playwright:
 

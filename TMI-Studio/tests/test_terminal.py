@@ -1,4 +1,5 @@
 import sys
+import threading
 
 import pytest
 
@@ -68,6 +69,31 @@ def test_approved_runs_and_captures(mgr, tmp_path):
     assert out["duration_s"] >= 0
     assert mgr.history()[-1]["event"] == "run"
     assert mgr.list_pending() == []
+
+
+def test_one_approval_cannot_start_same_command_twice(mgr, tmp_path):
+    rec = mgr.propose("echo once", "cmd" if sys.platform == "win32" else "bash",
+                      cwd=str(tmp_path), reason="race check")
+    mgr.approve(rec["id"])
+    ready = threading.Barrier(3)
+    results = []
+
+    def attempt():
+        ready.wait()
+        try:
+            results.append(mgr.run(rec["id"]))
+        except PermissionError:
+            results.append("refused")
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    ready.wait()
+    for thread in threads:
+        thread.join(10)
+    assert len(results) == 2
+    assert sum(isinstance(result, dict) for result in results) == 1
+    assert results.count("refused") == 1
 
 
 def test_timeout(mgr):

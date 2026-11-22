@@ -195,6 +195,9 @@ def test_web_endpoints_gate_then_run(make):
         r = c.post(f"/api/conversations/{conv}/auto", json={"text": "make an image"}).json()
         assert r["status"] == "approval_required"
         assert c.post(f"/api/approvals/{r['approval']['id']}/approve").status_code == 200
+        changed = c.post(f"/api/conversations/{conv}/auto", json={"text": "make another image",
+                                                                   "approval_id": r["approval"]["id"]})
+        assert changed.status_code == 400 and not fake.chat_bodies and not fake.other
         r = c.post(f"/api/conversations/{conv}/auto", json={"text": "make an image",
                                                             "approval_id": r["approval"]["id"]}).json()
         assert r["status"] == "queued" and r["run_id"]

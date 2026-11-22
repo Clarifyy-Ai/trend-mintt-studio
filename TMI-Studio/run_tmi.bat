@@ -8,7 +8,7 @@ if not exist .venv\Scripts\activate.bat (
 call .venv\Scripts\activate.bat
 set "PYTHONPATH=%~dp0"
 if "%~1"=="" (
-  python -m tmi web
+  python -m tmi gui
 ) else (
   python -m tmi %*
 )

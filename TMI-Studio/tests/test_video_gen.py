@@ -27,8 +27,8 @@ def env(tmp_path, monkeypatch):
     db.close()
 
 
-def _granted(gate, provider, amount=1.0):
-    row = gate.request_spend(provider=provider, operation="video", amount_usd=amount)
+def _granted(gate, provider, amount=1.0, operation="text_to_video"):
+    row = gate.request_spend(provider=provider, operation=operation, amount_usd=amount)
     gate.grant(row["id"])
     return row["id"]
 
@@ -52,6 +52,17 @@ def test_no_request_without_approval(env):
     fake = Fake()
     with pytest.raises(ApprovalRequired):
         video_gen.text_to_video(settings, gate, fake, prompt="waves")
+    assert fake.calls == []
+
+
+def test_image_to_video_refuses_unregistered_file(env, tmp_path):
+    settings, _, gate = env
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"png")
+    fake = Fake()
+    with pytest.raises(ValueError, match="outside the registered"):
+        video_gen.image_to_video(settings, gate, fake, image_path=str(outside), provider="kling",
+                                 approval_id=_granted(gate, "kling", operation="image_to_video"))
     assert fake.calls == []
 
 
@@ -81,7 +92,8 @@ def test_runway_create_poll_download(env):
 
 def test_kling_image_to_video(env, tmp_path):
     settings, db, gate = env
-    img = tmp_path / "a.png"
+    img = settings.data_dir / "a.png"
+    img.parent.mkdir(parents=True, exist_ok=True)
     img.write_bytes(b"png")
     fake = Fake(
         _json({"code": 0, "data": {"task_id": "k1", "task_status": "submitted"}}),
@@ -90,7 +102,7 @@ def test_kling_image_to_video(env, tmp_path):
         HttpResponse(200, {}, MP4),
     )
     result = video_gen.image_to_video(settings, gate, fake, image_path=str(img), provider="kling",
-                                      approval_id=_granted(gate, "kling"), sleep=lambda s: None)
+                                      approval_id=_granted(gate, "kling", operation="image_to_video"), sleep=lambda s: None)
     assert result["task_id"] == "k1" and Path(result["path"]).is_file()
     assert "image2video" in fake.calls[0]["url"] and fake.calls[1]["url"].endswith("/k1")
 
@@ -159,11 +171,12 @@ def test_kling_jwt_deterministic():
 def test_kling_image2video_polling_url_and_base_override(tmp_path, monkeypatch):
     monkeypatch.setenv("TMI_KLING_BASE_URL", "https://api.klingai.com/")
     settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_ACCESS_KEY=AK, KLING_SECRET_KEY=SK)
-    img = tmp_path / "a.png"
+    img = settings.data_dir / "a.png"
+    img.parent.mkdir(parents=True, exist_ok=True)
     img.write_bytes(b"png")
     fake = Fake(*_kling_ok("i7"))
     video_gen.image_to_video(settings, gate, fake, image_path=str(img), provider="kling",
-                             approval_id=_granted(gate, "kling"), sleep=lambda s: None)
+                             approval_id=_granted(gate, "kling", operation="image_to_video"), sleep=lambda s: None)
     db.close()
     assert fake.calls[0]["url"] == "https://api.klingai.com/v1/videos/image2video"
     assert fake.calls[1]["url"] == "https://api.klingai.com/v1/videos/image2video/i7"

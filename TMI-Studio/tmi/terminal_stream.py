@@ -151,24 +151,26 @@ class StreamRun:
 
 def start(mgr, cmd_id: str, timeout: float | None = None) -> StreamRun:
     """Start an approved command in the background. Raises like TerminalManager.run()."""
-    rec = mgr.records.get(cmd_id)
-    if rec is None:
-        raise KeyError(f"Unknown command id '{cmd_id}'.")
-    if rec.get("risk") == "blocked" or rec.get("status") == "blocked":
-        raise PermissionError("Blocked command; it will never run.")
-    if rec.get("status") != "approved":
-        raise PermissionError(f"Command is '{rec.get('status')}'; it must be approved before it runs.")
-    if rec.get("cwd") and not Path(rec["cwd"]).is_dir():
-        raise ValueError(f"cwd no longer exists: {rec['cwd']}")
     try:
         timeout = float(timeout) if timeout else term.DEFAULT_TIMEOUT
     except (TypeError, ValueError):
         timeout = term.DEFAULT_TIMEOUT
     timeout = max(1.0, min(timeout, term.MAX_TIMEOUT))
-    run = StreamRun(mgr, cmd_id)
-    rec["status"] = "running"
-    with _RUNS_LOCK:
-        _RUNS[cmd_id] = run
+    with mgr._lock:
+        rec = mgr.records.get(cmd_id)
+        if rec is None:
+            raise KeyError(f"Unknown command id '{cmd_id}'.")
+        if rec.get("risk") == "blocked" or rec.get("status") == "blocked":
+            raise PermissionError("Blocked command; it will never run.")
+        if rec.get("status") != "approved":
+            raise PermissionError(f"Command is '{rec.get('status')}'; it must be approved before it runs.")
+        if rec.get("cwd") and not Path(rec["cwd"]).is_dir():
+            raise ValueError(f"cwd no longer exists: {rec['cwd']}")
+        run = StreamRun(mgr, cmd_id)
+        rec["status"] = "running"
+        mgr._save_open()
+        with _RUNS_LOCK:
+            _RUNS[cmd_id] = run
     threading.Thread(target=run.run, args=(timeout,), daemon=True).start()
     return run
 

@@ -110,6 +110,15 @@ def test_confirm_required_and_denied(ctl):
     assert ("click", "Save") in ctl.backend.calls
 
 
+@pytest.mark.parametrize("answer_value", ["", "maybe", "later"])
+def test_ambiguous_desktop_confirmation_never_acts(ctl, answer_value):
+    ctl.snapshot("notepad")
+    answer(ctl.handoff, answer_value)
+    with pytest.raises(dc.DesktopError):
+        ctl.click("d3")
+    assert ctl.backend.calls == []
+
+
 def test_confirm_timeout(ctl):
     ctl.confirm_timeout = 1
     ctl.snapshot("notepad")

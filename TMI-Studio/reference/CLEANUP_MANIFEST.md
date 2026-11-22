@@ -1,0 +1,110 @@
+# TMI Studio cleanup manifest
+
+Inventory date: 2026-11-22 (IST). This is metadata-only; no folders were deleted or moved.
+
+Project root: `C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio`.
+
+Inventoried **92** build, distribution, pytest and smoke directories, totaling **10.39 GiB**. Sizes are directory file metadata sums and may change while builds or tests run.
+
+A folder name and timestamp do not prove it is disposable. The proposed actions below require checking dependencies, backing up unique evidence, and explicit owner authorization before any move or deletion.
+
+| Path (relative to project root) | Size MiB | Files | Modified (local) | Classification | Purpose | Dependency check | Backup requirement | Proposed action |
+| --- | ---: | ---: | --- | --- | --- | --- | --- | --- |
+| `.pytest-042-core/` | 0.9 | 31 | 2026-11-22 01:22 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-agent-diag/` | 0.1 | 2 | 2026-11-22 01:23 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-agent-diag2/` | 0.1 | 1 | 2026-11-22 01:24 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-agent-probe/` | 0.1 | 1 | 2026-11-22 01:21 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-agent-regression/` | 1.9 | 49 | 2026-11-22 01:26 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-audit-new/` | 0.9 | 31 | 2026-11-22 01:22 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-autosafety/` | 0.4 | 7 | 2026-11-22 11:55 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-autosafety-nonweb/` | 1.3 | 58 | 2026-11-22 11:57 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-autosafety-pre/` | 1.0 | 16 | 2026-11-22 11:54 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-autoweb-isolated/` | 0.1 | 1 | 2026-11-22 11:56 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-claude-web-auth/` | 0.1 | 1 | 2026-11-22 11:52 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-claude-web-auth-one/` | 0.1 | 1 | 2026-11-22 11:55 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-codews-nonweb/` | 0.7 | 194 | 2026-11-22 11:57 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-codews-safe/` | 0.7 | 194 | 2026-11-22 11:58 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-dep-retry/` | 0.1 | 8 | 2026-11-22 01:06 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-full-split/` | 228.1 | 519 | 2026-11-22 01:14 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-local-commands/` | 0.4 | 4 | 2026-11-22 01:21 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-local-commands-combined/` | 0.5 | 5 | 2026-11-22 01:23 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-local-commands-gui/` | 0.1 | 1 | 2026-11-22 01:22 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-mcp-security/` | 0.1 | 4 | 2026-11-22 11:56 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-orchestrator/` | 0.4 | 21 | 2026-11-22 01:20 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-orchestrator-gui/` | 0.1 | 5 | 2026-11-22 01:25 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-orchestrator2/` | 0.5 | 27 | 2026-11-22 01:22 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-orchestrator3/` | 1.0 | 35 | 2026-11-22 01:23 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-orchestrator4/` | 1.0 | 35 | 2026-11-22 01:24 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-settings-isolated/` | 0.1 | 2 | 2026-11-22 01:05 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-tail-isolated/` | 1.2 | 48 | 2026-11-22 01:06 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-terminal-mcp-security/` | 0.1 | 13 | 2026-11-22 11:54 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-terminal-security/` | 0.0 | 9 | 2026-11-22 11:57 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-universal/` | 1.0 | 47 | 2026-11-22 00:59 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-universal-final/` | 0.6 | 28 | 2026-11-22 01:07 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-universal-focused/` | 0.5 | 26 | 2026-11-22 01:01 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-universal-full/` | 227.0 | 470 | 2026-11-22 01:04 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v0414-fixed/` | 0.1 | 4 | 2026-11-22 01:32 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v0414-gui/` | 0.3 | 3 | 2026-11-22 01:26 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v0414-gui-local-alone/` | 0.1 | 1 | 2026-11-22 01:27 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v0414-main/` | 230.2 | 554 | 2026-11-22 01:30 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v0414-orchestrator-gui-alone/` | 0.1 | 5 | 2026-11-22 01:40 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-v060-api-hardened/` | 6.3 | 129 | 2026-11-22 23:33 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-vision-bound/` | 0.1 | 4 | 2026-11-22 23:28 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-voicevision-route/` | 0.7 | 23 | 2026-11-22 23:26 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-windows-core/` | 19.7 | 491 | 2026-11-22 23:36 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-windows-diagnostics_gui/` | 0.1 | 1 | 2026-11-22 23:32 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-windows-orchestrator_gui/` | 0.1 | 5 | 2026-11-22 23:32 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest-windows-settings_gui/` | 0.1 | 2 | 2026-11-22 23:31 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.pytest_cache/` | 0.0 | 4 | 2026-11-22 23:28 | Test artifact | Isolated pytest cache/test data | Check for unique test evidence | Inspect for unique data before move | Candidate for quarantine after backup and approval |
+| `.smoke-desktop-v0413/` | 0.1 | 1 | 2026-11-22 01:14 | Test profile | Previous isolated smoke-run data | Check for unique test evidence | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `.smoke-v0413/` | 0.1 | 1 | 2026-11-22 01:12 | Test profile | Previous isolated smoke-run data | Check for unique test evidence | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `.smoke-v0414/` | 0.1 | 1 | 2026-11-22 01:34 | Test profile | Previous isolated smoke-run data | Check for unique test evidence | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `build/` | 8.2 | 7 | 2026-11-20 21:45 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-lime/` | 10.0 | 16 | 2026-11-20 21:53 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v04/` | 10.1 | 16 | 2026-11-20 22:11 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v041/` | 10.1 | 16 | 2026-11-20 22:15 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0410/` | 11.0 | 16 | 2026-11-21 20:09 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0411/` | 11.0 | 16 | 2026-11-21 20:23 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0412/` | 11.2 | 16 | 2026-11-22 00:20 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0412-final/` | 11.2 | 16 | 2026-11-22 00:31 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0413/` | 11.3 | 16 | 2026-11-22 01:04 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v0414/` | 11.4 | 16 | 2026-11-22 01:28 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v042/` | 10.1 | 16 | 2026-11-20 22:55 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v043/` | 10.1 | 16 | 2026-11-20 22:55 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v044/` | 10.1 | 16 | 2026-11-20 22:55 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v045/` | 10.2 | 16 | 2026-11-20 22:56 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v046/` | 10.5 | 16 | 2026-11-20 23:57 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v047/` | 10.8 | 16 | 2026-11-21 00:16 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v048/` | 10.8 | 16 | 2026-11-21 08:07 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v048-chatfix/` | 10.8 | 16 | 2026-11-21 08:25 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-v049/` | 10.9 | 16 | 2026-11-21 19:54 | Build artifact | Older PyInstaller intermediate | Check reproducibility references | Inspect for unique data before move | Candidate for quarantine after approval |
+| `build-web/` | 40.6 | 16 | 2026-11-22 10:20 | Build artifact | Modern PyInstaller intermediate | Needed only for build diagnosis | Retain or back up before move | Retain until release verified |
+| `build-web-v060-fixed/` | 0.0 | 0 | 2026-11-22 23:35 | Current build in progress | New v0.6.0 PyInstaller intermediate | Retain for current package verification | Retain | Retain |
+| `dist/` | 489.0 | 1031 | 2026-11-20 21:45 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-lime/` | 490.1 | 1034 | 2026-11-20 21:53 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v04/` | 490.1 | 1035 | 2026-11-20 22:12 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v041/` | 490.1 | 1035 | 2026-11-20 22:15 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0410/` | 490.7 | 1043 | 2026-11-21 20:10 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0411/` | 490.7 | 1043 | 2026-11-21 20:24 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0412/` | 490.8 | 1044 | 2026-11-22 00:21 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0412-final/` | 490.8 | 1044 | 2026-11-22 00:32 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0413/` | 490.8 | 1044 | 2026-11-22 01:10 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v0414/` | 490.8 | 1044 | 2026-11-22 01:33 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v042/` | 45.5 | 993 | 2026-11-20 22:55 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v043/` | 490.2 | 1036 | 2026-11-20 22:55 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v044/` | 490.2 | 1036 | 2026-11-20 22:55 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v045/` | 490.5 | 1041 | 2026-11-20 22:56 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v046/` | 490.6 | 1041 | 2026-11-20 23:58 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v047/` | 490.6 | 1040 | 2026-11-21 00:18 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v048/` | 490.7 | 1041 | 2026-11-21 08:08 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v048-chatfix/` | 490.7 | 1041 | 2026-11-21 08:26 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-v049/` | 490.7 | 1043 | 2026-11-21 19:54 | Historical package | Older Tk packaged test build | Check legacy regression/asset references | Retain or back up before move | Candidate for quarantine after backup and approval |
+| `dist-web/` | 176.8 | 1187 | 2026-11-22 23:04 | Modern build | Previous packaged web app | Compare with release candidate | Retain or back up before move | Retain until replacement verified |
+| `dist-web-complete/` | 617.5 | 1190 | 2026-11-22 23:27 | Current release candidate | Modern packaged app with runtime assets | Retain for release validation | Retain or back up before move | Retain |
+| `dist-web-v060-fixed/` | 0.0 | 0 | 2026-11-22 23:35 | Current build in progress | New v0.6.0 packaged web app target | Retain for current package verification | Retain | Retain |
+
+## Excluded from removal inventory
+
+- `data/`, `.env`, `.venv/`, `assets/`, `brand/`, `config/`, `reference/`, `tests/`, `tmi/`, `pipeline/`, `tools/` and owner media were not proposed for cleanup.
+- Files in `releases/` and ZIPs outside the project root need separate release inventory before any removal.
+- No recursive delete or move was executed.

@@ -101,7 +101,7 @@ class Gate:
         with self._lock:
             approval = self.db.get_approval(approval_id) if approval_id else None
             if (not approval or approval["status"] != "granted" or approval["kind"] != "spend"
-                    or approval["provider"] not in ("", provider)
+                    or approval["provider"] != provider
                     or approval["operation"] != operation):
                 raise ApprovalRequired(f"Refusing {provider}.{operation}: no granted approval. No request was sent.")
             recorded = [item for item in self.db.ledger() if item["approval_id"] == approval_id and not item["mock"]]
@@ -157,9 +157,19 @@ class Gate:
                     f"Refusing {provider}.{operation}: approval is missing or not a granted spend. "
                     "No request was sent."
                 )
-            if approval["provider"] not in ("", provider) and approval["provider"] != provider:
+            if approval["provider"] != provider:
                 raise ApprovalRequired(
                     f"Refusing {provider}.{operation}: approval is for {approval['provider']}. "
+                    "No request was sent."
+                )
+            if approval["operation"] != operation:
+                raise ApprovalRequired(
+                    f"Refusing {provider}.{operation}: approval is for {approval['operation']}. "
+                    "No request was sent."
+                )
+            if approval["episode_id"] != episode_id:
+                raise ApprovalRequired(
+                    f"Refusing {provider}.{operation}: approval belongs to a different episode. "
                     "No request was sent."
                 )
             allowed = float(approval["amount_usd"] or 0)

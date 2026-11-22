@@ -131,7 +131,7 @@ def test_answer_includes_citations(tmp_path):
         return HttpResponse(200, {"content-type": "text/html"}, PAGE)
 
     wr = WebResearch(settings=desk.settings, gate=desk.gate, transport=transport, fetch=fetch, resolver=PUBLIC)
-    out = wr.answer("How far is the Moon?", grant(desk, "tavily", "search"), grant(desk, "openai", "chat"))
+    out = wr.answer("How far is the Moon?", grant(desk, "tavily", "search"), grant(desk, "openai", "web_answer"))
     assert "[1] https://example.com/moon" in out["answer"]
     assert "[2] https://nasa.example.org/moon" in out["answer"]
     assert [s["n"] for s in out["sources"]] == [1, 2]

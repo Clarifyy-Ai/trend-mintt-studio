@@ -31,6 +31,8 @@ OPENAI_SIZES = ("1024x1024", "1536x1024", "1024x1536", "auto")
 # Local safety caps per image (not invoices). Overridable via TMI_ESTIMATE_<NAME>_USD.
 ESTIMATE_DEFAULTS = {"openai_image": 0.07, "gemini_image": 0.08}
 MAX_N = 4
+MAX_REFERENCE_BYTES = 25 * 1024 * 1024
+IMAGE_INPUT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def _gemini_default_model() -> str:
@@ -121,6 +123,26 @@ def mime_for(path: Path) -> str:
     return {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(path.suffix.lower(), "image/png")
 
 
+def validate_reference_image(settings, raw_path: str, allowed_paths=None) -> Path:
+    """Limit paid image uploads to registered local media or trusted attachments."""
+    path = Path(raw_path).resolve()
+    root = Path(settings.data_dir).resolve()
+    allowed = {Path(item).resolve() for item in (allowed_paths or [])}
+    if path.suffix.lower() not in IMAGE_INPUT_SUFFIXES:
+        raise ValueError("Unsupported reference image type")
+    if not (path.is_relative_to(root) or path in allowed):
+        raise ValueError("Reference image is outside the registered data or attachment paths")
+    if not path.is_file():
+        raise ValueError(f"reference image not found: {path.name}")
+    if path.stat().st_size > MAX_REFERENCE_BYTES:
+        raise ValueError("Reference image exceeds the 25 MB upload limit")
+    return path
+
+
+def _context_allowed(ctx):
+    return ctx.get("allowed_paths") if isinstance(ctx, dict) else getattr(ctx, "allowed_paths", None)
+
+
 # ---- core -----------------------------------------------------------------------
 def estimate_cost(settings, provider: str, n: int = 1) -> float:
     name = "openai_image" if provider == "openai" else "gemini_image"
@@ -144,7 +166,7 @@ def _save_images(settings, blobs: list[bytes], meta: dict) -> dict:
 
 def generate(settings, gate, transport=None, *, prompt: str, size: str = "1024x1024", n: int = 1,
              provider: str = "openai", reference_image: str | None = None, approval_id: str = "",
-             episode_id: str = "") -> dict:
+             episode_id: str = "", allowed_paths=None) -> dict:
     transport = transport or urllib_transport
     if not prompt or not prompt.strip():
         raise ValueError("prompt is empty")
@@ -154,11 +176,12 @@ def generate(settings, gate, transport=None, *, prompt: str, size: str = "1024x1
     provider = (provider or "openai").lower()
     if provider == "openai" and reference_image:
         return edit(settings, gate, transport, image_path=reference_image, prompt=prompt, size=size, n=n,
-                    approval_id=approval_id, episode_id=episode_id)
+                    approval_id=approval_id, episode_id=episode_id, allowed_paths=allowed_paths)
     if provider == "openai":
         return _openai_generate(settings, gate, transport, prompt, size, n, approval_id, episode_id)
     if provider == "gemini":
-        return _gemini_generate(settings, gate, transport, prompt, n, reference_image, approval_id, episode_id)
+        return _gemini_generate(settings, gate, transport, prompt, n, reference_image, approval_id,
+                                episode_id, allowed_paths)
     raise ValueError("provider must be 'openai' or 'gemini'")
 
 
@@ -187,15 +210,13 @@ def _openai_generate(settings, gate, transport, prompt, size, n, approval_id, ep
                          approval_id=approval_id, episode_id=episode_id, call=call)
 
 
-def _gemini_generate(settings, gate, transport, prompt, n, reference_image, approval_id, episode_id):
+def _gemini_generate(settings, gate, transport, prompt, n, reference_image, approval_id, episode_id, allowed_paths):
     require_live(settings)
     require_key(settings, "GEMINI_API_KEY")
     model = setting_value(settings, "gemini_image", GEMINI_IMAGE_MODEL_ENV, _gemini_default_model())
     parts: list[dict] = [{"text": prompt}]
     if reference_image:
-        ref = Path(reference_image)
-        if not ref.is_file():
-            raise ValueError(f"reference image not found: {ref}")
+        ref = validate_reference_image(settings, reference_image, allowed_paths)
         parts.append({"inlineData": {"mimeType": mime_for(ref), "data": base64.b64encode(ref.read_bytes()).decode()}})
     body = {"contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "candidateCount": n}}
@@ -224,14 +245,12 @@ def _gemini_generate(settings, gate, transport, prompt, n, reference_image, appr
 
 
 def edit(settings, gate, transport=None, *, image_path: str, prompt: str, size: str = "1024x1024", n: int = 1,
-         approval_id: str = "", episode_id: str = "") -> dict:
+         approval_id: str = "", episode_id: str = "", allowed_paths=None) -> dict:
     """Edit an existing image with the OpenAI Images edits endpoint (multipart)."""
     transport = transport or urllib_transport
     require_live(settings)
     require_key(settings, "OPENAI_API_KEY")
-    src = Path(image_path)
-    if not src.is_file():
-        raise ValueError(f"image not found: {src}")
+    src = validate_reference_image(settings, image_path, allowed_paths)
     if size not in OPENAI_SIZES:
         raise ValueError(f"size must be one of {OPENAI_SIZES}")
     model = setting_value(settings, "openai_image", OPENAI_IMAGE_MODEL_ENV, OPENAI_IMAGE_MODEL_DEFAULT)
@@ -263,14 +282,15 @@ def _handle_generate(ctx, args: dict) -> dict:
     return generate(settings, gate, transport, prompt=args["prompt"], size=args.get("size", "1024x1024"),
                     n=args.get("n", 1), provider=args.get("provider", "openai"),
                     reference_image=args.get("reference_image"), approval_id=args.get("approval_id", ""),
-                    episode_id=args.get("episode_id", ""))
+                    episode_id=args.get("episode_id", ""), allowed_paths=_context_allowed(ctx))
 
 
 def _handle_edit(ctx, args: dict) -> dict:
     settings, gate, transport = ctx_parts(ctx)
     return edit(settings, gate, transport, image_path=args["image_path"], prompt=args["prompt"],
                 size=args.get("size", "1024x1024"), n=args.get("n", 1),
-                approval_id=args.get("approval_id", ""), episode_id=args.get("episode_id", ""))
+                approval_id=args.get("approval_id", ""), episode_id=args.get("episode_id", ""),
+                allowed_paths=_context_allowed(ctx))
 
 
 def _handle_estimate(ctx, args: dict) -> dict:

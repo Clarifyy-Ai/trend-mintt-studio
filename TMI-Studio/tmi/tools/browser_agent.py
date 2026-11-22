@@ -351,12 +351,14 @@ def run_task(studio, goal: str, approval_id: str, *, max_steps: int = DEFAULT_MA
             return session.open(str(args.get("url", "")))
         if name == "browser_click":
             el = element(args.get("ref"))
+            approved = False
             if is_irreversible(el) or (is_composer(last_typed) and el and re.search(r"send|post|reply|share|submit", _el_label(el), re.I)):
                 what = f"click '{_clean(_el_label(el), secrets, 80)}' on {_clean(last_snap.get('url'), secrets, 120)}"
                 if not confirm(what):
                     return {"ok": False, "error": "User declined this irreversible action; it was NOT performed."}
+                approved = True
             last_typed = None
-            return session.click(str(args.get("ref", "")))
+            return session.click(str(args.get("ref", "")), _preapproved=approved)
         if name == "browser_type":
             el = element(args.get("ref"))
             if is_secret_field(el):
@@ -364,18 +366,22 @@ def run_task(studio, goal: str, approval_id: str, *, max_steps: int = DEFAULT_MA
                         "browser_request_user_input with kind password/otp and field_ref instead."}
             text = str(args.get("text", ""))
             submit = bool(args.get("submit"))
+            approved = False
             if submit and is_composer(el):
                 if not confirm(f"send/post this text: \"{_clean(text, secrets, 200)}\""):
                     return {"ok": False, "error": "User declined sending this text; it was NOT sent."}
-            out = session.type(str(args.get("ref", "")), text, submit=submit)
+                approved = True
+            out = session.type(str(args.get("ref", "")), text, submit=submit, _preapproved=approved)
             last_typed = el
             return out
         if name == "browser_press":
             k = str(args.get("key", ""))
+            approved = False
             if k.lower() in ("enter", "control+enter", "meta+enter") and is_composer(last_typed):
                 if not confirm("press Enter to send/post the text typed into the composer"):
                     return {"ok": False, "error": "User declined sending; Enter was NOT pressed."}
-            return session.press(k)
+                approved = True
+            return session.press(k, _preapproved=approved)
         if name == "browser_scroll":
             return session.scroll(args.get("direction", "down"), int(args.get("amount") or 600))
         if name == "browser_wait":

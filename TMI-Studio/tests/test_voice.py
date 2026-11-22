@@ -31,13 +31,27 @@ def env(tmp_path):
 
 @pytest.fixture
 def audio(tmp_path):
-    path = tmp_path / "clip.wav"
+    path = tmp_path / "data" / "clip.wav"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"RIFFfakeaudio")
     return path
 
 
-def _granted(gate, provider="", amount=1.0):
-    row = gate.request_spend(provider=provider, operation="voice", amount_usd=amount)
+def test_transcribe_refuses_unregistered_audio_before_any_call(env, tmp_path):
+    settings, _, gate = env
+    outside = tmp_path / "private" / "clip.wav"
+    outside.parent.mkdir()
+    outside.write_bytes(b"RIFFfakeaudio")
+    fake = Fake()
+    with pytest.raises(ValueError, match="outside the registered"):
+        voice.transcribe(settings, gate, fake, audio_path=str(outside), provider="openai",
+                         approval_id=_granted(gate, "openai", operation="transcribe"))
+    assert fake.calls == []
+    assert voice.validate_audio_path(settings, str(outside), [outside]) == outside.resolve()
+
+
+def _granted(gate, provider="openai", amount=1.0, operation="tts"):
+    row = gate.request_spend(provider=provider, operation=operation, amount_usd=amount)
     gate.grant(row["id"])
     return row["id"]
 
@@ -75,7 +89,7 @@ def test_openai_multipart_shape_and_telugu(env, audio):
     settings, db, gate = env
     fake = Fake(_json({"text": "నమస్తే", "language": "telugu"}))
     result = voice.transcribe(settings, gate, fake, audio_path=str(audio), language="te",
-                              approval_id=_granted(gate, "openai"))
+                              approval_id=_granted(gate, "openai", operation="transcribe"))
     call = fake.calls[0]
     assert call["url"] == voice.OPENAI_STT_URL
     assert call["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
@@ -93,7 +107,7 @@ def test_transcribe_model_configurable(tmp_path, audio):
     os.environ["TMI_OPENAI_STT_MODEL"] = "gpt-4o-transcribe"
     try:
         fake = Fake(_json({"text": "hi"}))
-        r = voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate))
+        r = voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate, operation="transcribe"))
     finally:
         del os.environ["TMI_OPENAI_STT_MODEL"]
         db.close()
@@ -105,7 +119,7 @@ def test_gemini_inline_audio(env, audio):
     reply = {"candidates": [{"content": {"parts": [{"text": json.dumps({"text": "తెలుగు", "language": "te"})}]}}]}
     fake = Fake(_json(reply))
     r = voice.transcribe(settings, gate, fake, audio_path=str(audio), provider="gemini",
-                         approval_id=_granted(gate, "gemini"))
+                         approval_id=_granted(gate, "gemini", operation="transcribe"))
     body = json.loads(fake.calls[0]["body"])
     assert "generateContent" in fake.calls[0]["url"]
     assert body["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "audio/wav"
@@ -135,7 +149,7 @@ def test_transcribe_fallback_order(env, audio):
         seen.append(model)
         return {"text": "local text", "language": "te"}
 
-    r = voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate),
+    r = voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate, operation="transcribe"),
                          local_runner=local)
     assert [c["url"] for c in fake.calls] == [voice.OPENAI_STT_URL]  # gemini refused: approval consumed
     assert r["provider"] == "local" and r["language"] == "te" and seen
@@ -179,9 +193,10 @@ def test_secrets_redacted_in_errors(env, audio):
     settings, _, gate = env
     fake = Fake(HttpResponse(401, {}, f"bad key {KEY} xi-api-key: {ELEVEN}".encode()))
     with pytest.raises(ProviderError) as info:
-        voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate))
+        voice.transcribe(settings, gate, fake, audio_path=str(audio), approval_id=_granted(gate, operation="transcribe"))
     assert KEY not in str(info.value) and ELEVEN not in str(info.value)
     fake = Fake(HttpResponse(500, {}, f"oops {ELEVEN}".encode()))
     with pytest.raises(ProviderError) as info:
-        voice.speak(settings, gate, fake, text="hello", provider="elevenlabs", approval_id=_granted(gate))
+        voice.speak(settings, gate, fake, text="hello", provider="elevenlabs",
+                    approval_id=_granted(gate, "elevenlabs"))
     assert ELEVEN not in str(info.value)

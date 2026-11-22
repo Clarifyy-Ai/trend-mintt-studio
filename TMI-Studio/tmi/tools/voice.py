@@ -40,7 +40,7 @@ OPENAI_STT_MODEL_DEFAULT = "whisper-1"  # or gpt-4o-transcribe
 OPENAI_TTS_MODEL_DEFAULT = "gpt-4o-mini-tts"
 OPENAI_TTS_VOICE_DEFAULT = "alloy"
 GEMINI_STT_MODEL_DEFAULT = "gemini-2.5-flash"
-ELEVEN_MODEL_DEFAULT = "eleven_multilingual_v2"
+ELEVEN_MODEL_DEFAULT = "eleven_v4"
 ELEVEN_VOICE_DEFAULT = "RoLT1qx7XJRXxWSIG5hS"  # same default voice as tmi.live_voice
 LOCAL_WHISPER_MODEL_DEFAULT = "small"
 
@@ -52,6 +52,7 @@ LANGUAGE_NAMES = {"te": "Telugu", "en": "English", "hi": "Hindi", "ta": "Tamil",
 _NAME_TO_CODE = {v.lower(): k for k, v in LANGUAGE_NAMES.items()}
 AUDIO_MIME = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
               ".webm": "audio/webm", ".flac": "audio/flac", ".mp4": "audio/mp4"}
+MAX_AUDIO_BYTES = 100 * 1024 * 1024
 
 
 # ---- language ---------------------------------------------------------------------
@@ -91,6 +92,22 @@ def _paid_ready(settings, key_name: str, approval_id: str) -> bool:
 
 def _voice_dir(settings) -> Path:
     return media_dir(settings, "voice")
+
+
+def validate_audio_path(settings, audio_path: str, allowed_paths=None) -> Path:
+    """Only transcribe registered local audio, never a model-chosen arbitrary file."""
+    path = Path(audio_path).resolve()
+    data_root = Path(settings.data_dir).resolve()
+    allowed = {Path(item).resolve() for item in (allowed_paths or [])}
+    if path.suffix.lower() not in AUDIO_MIME:
+        raise ValueError("Unsupported audio type")
+    if not (path.is_relative_to(data_root) or path in allowed):
+        raise ValueError("Audio is outside the registered data or attachment paths")
+    if not path.is_file():
+        raise ValueError(f"audio file not found: {path.name}")
+    if path.stat().st_size > MAX_AUDIO_BYTES:
+        raise ValueError("Audio exceeds the 100 MB transcription limit")
+    return path
 
 
 # ---- transcribe ---------------------------------------------------------------------
@@ -163,12 +180,10 @@ def _local_whisper(path: Path, language, model_name: str) -> dict:  # pragma: no
 
 def transcribe(settings, gate, transport=None, *, audio_path: str, language: str | None = None,
                provider: str = "auto", approval_id: str = "", episode_id: str = "",
-               local_runner=None) -> dict:
+               local_runner=None, allowed_paths=None) -> dict:
     """Return {"text", "language", "provider", ...}. language: ISO code hint (e.g. "te") or None/"auto"."""
     transport = transport or urllib_transport
-    path = Path(audio_path)
-    if not path.is_file():
-        raise ValueError(f"audio file not found: {path}")
+    path = validate_audio_path(settings, audio_path, allowed_paths)
     language = normalize_language(language)
     provider = (provider or "auto").lower()
     order = ["openai", "gemini", "local"] if provider == "auto" else [provider]
@@ -343,9 +358,10 @@ def estimate_cost(settings, operation: str, provider: str, text: str = "") -> fl
 # ---- tool registry ---------------------------------------------------------------------
 def _handle_transcribe(ctx, args: dict) -> dict:
     settings, gate, transport = ctx_parts(ctx)
+    allowed_paths = ctx.get("allowed_paths") if isinstance(ctx, dict) else getattr(ctx, "allowed_paths", None)
     return transcribe(settings, gate, transport, audio_path=args["audio_path"], language=args.get("language"),
                       provider=args.get("provider", "auto"), approval_id=args.get("approval_id", ""),
-                      episode_id=args.get("episode_id", ""))
+                      episode_id=args.get("episode_id", ""), allowed_paths=allowed_paths)
 
 
 def _handle_speak(ctx, args: dict) -> dict:

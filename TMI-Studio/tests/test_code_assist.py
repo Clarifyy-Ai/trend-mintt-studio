@@ -155,7 +155,7 @@ def test_propose_fix_requires_approval_no_request(tmp_path):
 
 def test_propose_fix_returns_diff_and_does_not_apply(tmp_path):
     desk = studio(tmp_path)
-    row = desk.gate.request_spend(provider="openai", operation="chat", amount_usd=1.0, note="t")
+    row = desk.gate.request_spend(provider="openai", operation="code_propose_fix", amount_usd=1.0, note="t")
     desk.gate.grant(row["id"])
 
     def transport(method, url, headers, body, timeout):

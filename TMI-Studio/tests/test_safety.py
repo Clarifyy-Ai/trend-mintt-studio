@@ -133,6 +133,43 @@ def test_failed_provider_call_consumes_approval_to_prevent_duplicate_spend(tmp_p
         desk.close()
 
 
+def test_spend_approval_is_bound_to_operation_and_episode(tmp_path):
+    desk = studio(tmp_path, TMI_PROVIDER_MODE="live")
+    approval = desk.gate.request_spend(provider="openai", operation="chat", amount_usd=1.0,
+                                       episode_id="episode-a")
+    desk.gate.grant(approval["id"])
+    called = []
+    try:
+        for operation, episode_id in (("image_generate", "episode-a"), ("chat", "episode-b"),
+                                      ("chat", "")):
+            with pytest.raises(ApprovalRequired):
+                desk.gate.run_paid(provider="openai", operation=operation, estimate_usd=0.1,
+                                   approval_id=approval["id"], episode_id=episode_id,
+                                   call=lambda: called.append(1))
+        assert called == []
+        assert desk.db.get_approval(approval["id"])["status"] == "granted"
+        desk.gate.run_paid(provider="openai", operation="chat", estimate_usd=0.1,
+                           approval_id=approval["id"], episode_id="episode-a",
+                           call=lambda: called.append(1))
+        assert called == [1]
+    finally:
+        desk.close()
+
+
+def test_blank_provider_approval_cannot_authorize_paid_call(tmp_path):
+    desk = studio(tmp_path, TMI_PROVIDER_MODE="live")
+    approval = desk.gate.request_spend(provider="", operation="chat", amount_usd=1.0)
+    desk.gate.grant(approval["id"])
+    called = []
+    try:
+        with pytest.raises(ApprovalRequired):
+            desk.gate.run_paid(provider="openai", operation="chat", estimate_usd=0.1,
+                               approval_id=approval["id"], episode_id="", call=lambda: called.append(1))
+        assert called == []
+    finally:
+        desk.close()
+
+
 def test_youtube_privacy_and_body(tmp_path):
     body = build_insert_body(title="Draft", description="Unverified", tags=["draft"])
     assert body["status"]["privacyStatus"] == "private"
@@ -165,7 +202,7 @@ def test_youtube_privacy_and_body(tmp_path):
             episode_id="ep",
         )
     assert calls == []
-    approval = desk.gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0, note="test")
+    approval = desk.gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0, episode_id="ep", note="test")
     desk.gate.grant(approval["id"])
     result = start_resumable_upload(
         desk.settings,
@@ -195,7 +232,7 @@ def test_youtube_privacy_and_body(tmp_path):
             description="d",
             tags=["a"],
             privacy="private",
-            approval_id=bare.gate.grant(bare.gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0)["id"]) or bare.db.approvals()[0]["id"],
+            approval_id=bare.gate.grant(bare.gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0, episode_id="ep")["id"]) or bare.db.approvals()[0]["id"],
             episode_id="ep",
         )
     bare.close()

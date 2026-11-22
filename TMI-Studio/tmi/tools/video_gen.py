@@ -26,7 +26,7 @@ from tmi.errors import MissingCredential, ProviderError, RenderError
 from tmi.http_client import decode_json, urllib_transport
 from tmi.tools.image_gen import (
     ctx_parts, estimate, fail_on_http_error, media_dir, mime_for, new_stem, require_key, require_live,
-    setting_value, write_metadata,
+    setting_value, validate_reference_image, write_metadata,
 )
 
 # ---- configurable constants -----------------------------------------------------
@@ -173,15 +173,14 @@ def _probe(path: Path) -> dict | None:
 
 def _run_video(settings, gate, transport, *, provider: str, mode: str, prompt: str, image_path: str | None,
                duration: int, ratio: str, approval_id: str, episode_id: str, timeout_s: float,
-               poll_interval_s: float, cancel_event: threading.Event | None, sleep=time.sleep) -> dict:
+               poll_interval_s: float, cancel_event: threading.Event | None, allowed_paths=None,
+               sleep=time.sleep) -> dict:
     transport = transport or urllib_transport
     provider = (provider or "runway").lower()
     require_live(settings)
     image = None
     if mode == "image":
-        image = Path(image_path or "")
-        if not image.is_file():
-            raise ValueError(f"image not found: {image}")
+        image = validate_reference_image(settings, image_path or "", allowed_paths)
     elif not (prompt or "").strip():
         raise ValueError("prompt is empty")
     duration = int(duration)
@@ -257,11 +256,11 @@ def text_to_video(settings, gate, transport=None, *, prompt: str, provider: str 
 def image_to_video(settings, gate, transport=None, *, image_path: str, prompt: str = "", provider: str = "runway",
                    duration: int = 5, ratio: str = "1280:720", approval_id: str = "", episode_id: str = "",
                    timeout_s: float = DEFAULT_TIMEOUT_S, poll_interval_s: float = DEFAULT_POLL_S,
-                   cancel_event: threading.Event | None = None, sleep=time.sleep) -> dict:
+                   cancel_event: threading.Event | None = None, allowed_paths=None, sleep=time.sleep) -> dict:
     return _run_video(settings, gate, transport, provider=provider, mode="image", prompt=prompt,
                       image_path=image_path, duration=duration, ratio=ratio, approval_id=approval_id,
                       episode_id=episode_id, timeout_s=timeout_s, poll_interval_s=poll_interval_s,
-                      cancel_event=cancel_event, sleep=sleep)
+                      cancel_event=cancel_event, allowed_paths=allowed_paths, sleep=sleep)
 
 
 # ---- free local fallback ------------------------------------------------------------
@@ -334,11 +333,13 @@ def _handle_t2v(ctx, args):
 
 def _handle_i2v(ctx, args):
     settings, gate, transport = ctx_parts(ctx)
+    allowed_paths = ctx.get("allowed_paths") if isinstance(ctx, dict) else getattr(ctx, "allowed_paths", None)
     return image_to_video(settings, gate, transport, image_path=args["image_path"], prompt=args.get("prompt", ""),
                           provider=args.get("provider", "runway"), duration=args.get("duration", 5),
                           ratio=args.get("ratio", "1280:720"), approval_id=args.get("approval_id", ""),
                           episode_id=args.get("episode_id", ""), timeout_s=args.get("timeout_s", DEFAULT_TIMEOUT_S),
-                          cancel_event=(ctx.get("cancel_event") if isinstance(ctx, dict) else getattr(ctx, "cancel_event", None)))
+                          cancel_event=(ctx.get("cancel_event") if isinstance(ctx, dict) else getattr(ctx, "cancel_event", None)),
+                          allowed_paths=allowed_paths)
 
 
 def _handle_slideshow(ctx, args):

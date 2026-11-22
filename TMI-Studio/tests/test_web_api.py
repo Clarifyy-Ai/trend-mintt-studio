@@ -228,3 +228,32 @@ def test_missing_key_gives_clear_message(client, monkeypatch):
     monkeypatch.setattr(client.studio.settings, "provider_mode", "live", raising=False)
     r = client.post("/api/modes/image", json={"prompt": "a temple"}).json()
     assert r["ok"] is False and "API_KEY" in r["text"]
+
+
+def test_modes_select_connected_providers_without_spending(tmp_path):
+    from tmi.tools import web_research
+
+    calls = []
+    def unexpected(*args):
+        calls.append(args)
+        raise AssertionError("Provider call before approval")
+
+    studio = Studio.open(project=tmp_path, data_path=tmp_path / "data", use_process_env=False,
+                         environ={"TMI_PROVIDER_MODE": "live", "GEMINI_API_KEY": "fake-gemini",
+                                  "SERPER_API_KEY": "fake-serper", "KLING_API_KEY": "fake-kling",
+                                  "TMI_OLLAMA_FALLBACK": "0"}, transport=unexpected)
+    try:
+        with TestClient(server.create_app(studio)) as c:
+            c.get("/")
+            assert web_research._wr().transport is unexpected
+            assert web_research._wr().search_provider == "serper"
+            assert web_research._wr().llm_provider == "gemini"
+            image = c.post("/api/modes/image", json={"prompt": "a temple"}).json()
+            video = c.post("/api/modes/video", json={"prompt": "a temple"}).json()
+            research = c.post("/api/modes/research", json={"prompt": "temple history"}).json()
+            assert image["approval"]["provider"] == "gemini"
+            assert video["approval"]["provider"] == "kling"
+            assert research["approval"]["provider"] == "research"
+            assert calls == []
+    finally:
+        studio.close()

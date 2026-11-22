@@ -248,7 +248,7 @@ def _c12() -> dict:
             approval_id="",
             note="probe spend already on the ledger",
         )
-        approval = gate.request_spend(provider="openai", operation="chat", amount_usd=0.5, note="probe")
+        approval = gate.request_spend(provider="openai", operation="chat", amount_usd=0.5, episode_id="probe", note="probe")
         gate.grant(approval["id"])
         try:
             gate.run_paid(
@@ -392,7 +392,7 @@ def _c19() -> dict:
         except PrivacyError:
             public_blocked = True
         private_blocked = False
-        approval = gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0, note="probe")
+        approval = gate.request_spend(provider="youtube", operation="upload_session", amount_usd=0, episode_id="probe", note="probe")
         gate.grant(approval["id"])
         try:
             start_resumable_upload(

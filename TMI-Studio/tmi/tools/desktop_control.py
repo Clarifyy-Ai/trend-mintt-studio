@@ -28,6 +28,7 @@ MAX_DEPTH = 8
 MAX_FIELD = 120
 MAX_TYPE_CHARS = 5_000
 DENY_WORDS = {"no", "n", "deny", "denied", "false", "0", "cancel", "reject"}
+AFFIRMATIVE_WORDS = {"yes", "y", "allow", "approve", "confirmed", "true", "1"}
 
 # Apps launchable by short name -> candidate executables (first found wins).
 ALLOWLIST: dict[str, list[str]] = {
@@ -190,6 +191,8 @@ class DesktopController:
         self.confirm_timeout = confirm_timeout
         self.approved_paths: set[str] = set()
         self._refs: dict[str, Any] = {}
+        self._target_window = None
+        self._target_identity: tuple[Any, ...] | None = None
         self._lock = threading.RLock()
         if screenshot_dir is None:
             try:
@@ -219,7 +222,7 @@ class DesktopController:
             return
         req = self.handoff.create("confirm", "Desktop action: " + prompt, None, self.confirm_timeout)
         status, value = self.handoff.wait(req)
-        if status != "submitted" or (value or "").strip().lower() in DENY_WORDS:
+        if status != "submitted" or (value or "").strip().lower() not in AFFIRMATIVE_WORDS:
             raise DesktopError(f"user did not confirm ({status})")
 
     def _window_info(self, w) -> dict:
@@ -243,7 +246,22 @@ class DesktopController:
         el = self._refs.get(ref)
         if el is None:
             raise DesktopError(f"unknown ref '{ref}'; call desktop_snapshot first")
+        self._check_target()
+        info = self.backend.info(el)
+        if is_blocked(info["name"], info["process"]) or info["pid"] != self._target_identity[1]:
+            raise DesktopError("control changed since snapshot; take a new desktop_snapshot")
         return el
+
+    def _check_target(self):
+        if self._target_window is None or self._target_identity is None:
+            raise DesktopError("take a desktop_snapshot before acting")
+        for window in self.backend.windows():
+            info = self.backend.info(window)
+            identity = (info["handle"], info["pid"], info["process"], info["name"])
+            if identity == self._target_identity and not is_blocked(info["name"], info["process"]):
+                self._target_window = window
+                return window
+        raise DesktopError("target window changed or closed; take a new desktop_snapshot")
 
     # -- read-only
     def list_windows(self) -> dict:
@@ -253,6 +271,8 @@ class DesktopController:
         w, wi = self._find_window(title_match)
         with self._lock:
             self._refs = {}
+            self._target_window = w
+            self._target_identity = (wi["handle"], wi["pid"], wi["process"], wi["name"])
             nodes: list[dict] = []
             truncated = False
 
@@ -285,6 +305,10 @@ class DesktopController:
     def focus_window(self, title_match: str) -> dict:
         w, i = self._find_window(title_match)
         self._confirm(f"focus window '{_clip(i['name'])}'")
+        current, now = self._find_window(str(i["handle"]))
+        if (now["handle"], now["pid"], now["process"]) != (i["handle"], i["pid"], i["process"]):
+            raise DesktopError("target window changed before approval completed")
+        w = current
         self.backend.focus(w)
         return {"focused": _clip(i["name"])}
 
@@ -292,6 +316,7 @@ class DesktopController:
         el = self._ref(ref)
         i = self.backend.info(el)
         self._confirm(f"click {i['control_type']} '{_clip(i['name'])}'")
+        self._ref(ref)
         self.backend.click(el)
         return {"clicked": ref}
 
@@ -308,6 +333,7 @@ class DesktopController:
             raise DesktopError(f"text longer than {MAX_TYPE_CHARS} chars")
         shown = "<secret>" if secret else _clip(redact(text), 80)
         self._confirm(f"type {shown} into {i['control_type']} '{_clip(i['name'])}'")
+        self._ref(ref)
         self.backend.type_text(el, text)
         return {"typed": True, "chars": len(text)}
 
@@ -317,7 +343,9 @@ class DesktopController:
         low = keys.lower()
         if any(k in low for k in ("{vk_lwin", "{lwin", "{rwin", "^%{del", "^%{delete")):
             raise DesktopError("system key combinations are blocked")
+        self._check_target()
         self._confirm(f"press keys {_clip(keys, 60)}")
+        self.backend.focus(self._check_target())
         self.backend.send_keys(keys)
         return {"pressed": _clip(keys, 60)}
 

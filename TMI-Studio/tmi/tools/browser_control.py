@@ -48,6 +48,16 @@ INPUT_KINDS = ("password", "otp", "text", "captcha", "confirm")
 SECRET_KINDS = ("password", "otp")
 BLOCKED_SCHEMES = ("file", "chrome", "chrome-extension", "devtools", "javascript", "data", "view-source", "about", "edge")
 ALLOWED_SCHEMES = ("http", "https")
+_SECRET_FIELD = re.compile(r"pass(word|code)?|pwd|\bpin\b|otp|2fa|mfa|totp|one.?time|verification|"
+                           r"security.?code|auth.?code|card|\bcc\b|cvv|cvc|expir|iban|routing|"
+                           r"account.?number|ssn|social.?security", re.I)
+_SECRET_AUTOCOMPLETE = {"current-password", "new-password", "one-time-code", "cc-number", "cc-csc",
+                        "cc-exp", "cc-exp-month", "cc-exp-year"}
+_IRREVERSIBLE = re.compile(r"\b(post|send|submit|buy|pay|purchase|checkout|place order|confirm order|"
+                           r"delete|remove|publish|follow|unfollow|subscribe|share|tweet|reply|transfer|"
+                           r"donate|book now|unsubscribe)\b", re.I)
+_COMPOSER = re.compile(r"message|comment|reply|caption|tweet|post|chat|write|compose|what'?s on your mind", re.I)
+_AFFIRMATIVE = {"yes", "y", "allow", "approve", "confirmed", "true", "1"}
 
 
 class BrowserError(RuntimeError):
@@ -269,7 +279,9 @@ _SNAPSHOT_JS = r"""
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' :
                   tag === 'select' ? 'combobox' : tag === 'textarea' ? 'textbox' :
                   tag === 'input' ? (['checkbox','radio','submit','button'].includes(type) ? type : 'textbox') : tag);
-    const isPw = type === 'password';
+    const secretAttrs = [type, el.getAttribute('autocomplete'), el.name, el.id, el.placeholder,
+      el.getAttribute('aria-label'), labelOf(el)].join(' ');
+    const isPw = type === 'password' || /password|passcode|pwd|\bpin\b|otp|2fa|mfa|totp|one.?time|verification|security.?code|auth.?code|card|\bcc\b|cvv|cvc|expir|iban|routing|account.?number|ssn|social.?security/i.test(secretAttrs);
     let value = '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       value = isPw ? (el.value ? '********' : '') : (el.value || '');
@@ -419,6 +431,26 @@ class BrowserSession:
             raise BrowserError(f"Ref {ref} not found on the current page. Take a new browser_snapshot.")
         return loc.first
 
+    def _element_meta(self, page, ref: str) -> dict:
+        return self._loc(page, ref).evaluate("""el => ({tag: el.tagName.toLowerCase(),
+          type: (el.getAttribute('type') || '').toLowerCase(), role: el.getAttribute('role') || '',
+          text: (el.innerText || '').slice(0, 160), label: el.getAttribute('aria-label') || '',
+          name: el.getAttribute('name') || '', id: el.id || '',
+          placeholder: el.getAttribute('placeholder') || '',
+          autocomplete: el.getAttribute('autocomplete') || ''})""")
+
+    @staticmethod
+    def _secret_meta(meta: dict) -> bool:
+        if meta.get("type") == "password" or meta.get("autocomplete") in _SECRET_AUTOCOMPLETE:
+            return True
+        return bool(_SECRET_FIELD.search(" ".join(str(meta.get(k, "")) for k in
+                                            ("type", "label", "name", "id", "placeholder", "autocomplete"))))
+
+    def _confirm_action(self, action: str) -> None:
+        answer = self.request_user_input("confirm", f"Allow browser action: {action}?")
+        if answer.get("status") != "submitted" or str(answer.get("value", "")).strip().lower() not in _AFFIRMATIVE:
+            raise BrowserError("User did not approve this browser action; it was not performed.")
+
     def _state(self, page) -> dict:
         return {"title": _clip(page.title(), 200), "url": _clip(page.url, 500)}
 
@@ -459,8 +491,15 @@ class BrowserSession:
             return {"path": str(path), **self._state(page)}
         return self.run(fn)
 
-    def click(self, ref: str) -> dict:
+    def click(self, ref: str, *, _preapproved: bool = False) -> dict:
+        meta = self.run(lambda page: self._element_meta(page, ref))
+        label = " ".join(str(meta.get(k, "")) for k in ("text", "label", "name", "id"))
+        needs_approval = bool(_IRREVERSIBLE.search(label) or meta.get("type") == "submit")
+        if needs_approval and not _preapproved:
+            self._confirm_action(f"click '{_clip(label, 100)}'")
         def fn(page):
+            if self._element_meta(page, ref) != meta:
+                raise BrowserError("Target changed after inspection; take a fresh snapshot.")
             self._loc(page, ref).click(timeout=ACTION_TIMEOUT_MS)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=5000)
@@ -469,11 +508,20 @@ class BrowserSession:
             return {"clicked": ref, **self._state(page)}
         return self.run(fn)
 
-    def type(self, ref: str, text: str, secret: bool = False, submit: bool = False) -> dict:
+    def type(self, ref: str, text: str, secret: bool = False, submit: bool = False,
+             *, _handoff: bool = False, _preapproved: bool = False) -> dict:
         value = "" if text is None else str(text)
         if len(value) > MAX_TYPE_CHARS:
             raise BrowserError(f"Text longer than {MAX_TYPE_CHARS} characters.")
+        meta = self.run(lambda page: self._element_meta(page, ref))
+        if self._secret_meta(meta) and not _handoff:
+            raise BrowserError("Secret field requires direct user handoff; browser_type cannot fill it.")
+        label = " ".join(str(meta.get(k, "")) for k in ("label", "name", "id", "placeholder"))
+        if submit and (meta.get("tag") == "textarea" or _COMPOSER.search(label)) and not _preapproved:
+            self._confirm_action(f"submit text in '{_clip(label, 100)}'")
         def fn(page):
+            if self._element_meta(page, ref) != meta:
+                raise BrowserError("Target changed after inspection; take a fresh snapshot.")
             loc = self._loc(page, ref)
             loc.fill(value, timeout=ACTION_TIMEOUT_MS)
             if submit:
@@ -485,10 +533,12 @@ class BrowserSession:
             msg = str(exc).replace(value, "****") if value else str(exc)
             raise BrowserError(redact(msg)) from None
 
-    def press(self, key: str) -> dict:
+    def press(self, key: str, *, _preapproved: bool = False) -> dict:
         key = _clip(key, 40)
         if not re.fullmatch(r"[A-Za-z0-9+_ ]{1,40}", key):
             raise BrowserError("Invalid key name.")
+        if key.lower() in ("enter", "control+enter", "meta+enter") and not _preapproved:
+            self._confirm_action(f"press {key} on the current page")
         def fn(page):
             page.keyboard.press(key)
             return {"pressed": key, **self._state(page)}
@@ -586,7 +636,8 @@ class BrowserSession:
             return result
         try:
             if field_ref:
-                self.type(field_ref, value or "", secret=kind in SECRET_KINDS, submit=submit)
+                self.type(field_ref, value or "", secret=kind in SECRET_KINDS, submit=submit,
+                          _handoff=True, _preapproved=True)
                 result["typed_into"] = field_ref
             elif kind not in SECRET_KINDS and kind != "captcha":
                 result["value"] = _clip(value, 1000)

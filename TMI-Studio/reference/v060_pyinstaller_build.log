@@ -1,0 +1,110 @@
+2648 INFO: PyInstaller: 6.16.0, contrib hooks: 2026.10
+2648 INFO: Python: 3.11.16
+3010 INFO: Platform: Windows-10-10.0.26300-SP0
+3011 INFO: Python environment: C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\.venv
+1823 WARNING: Failed to collect submodules for 'webview.platforms.android' because importing 'webview.platforms.android' raised: ModuleNotFoundError: No module named 'android'
+54374 INFO: Module search paths (PYTHONPATH):
+['C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio',
+ 'C:\\Users\\TECH-GENIUSES\\AppData\\Roaming\\uv\\python\\cpython-3.11-windows-x86_64-none\\python311.zip',
+ 'C:\\Users\\TECH-GENIUSES\\AppData\\Roaming\\uv\\python\\cpython-3.11-windows-x86_64-none\\DLLs',
+ 'C:\\Users\\TECH-GENIUSES\\AppData\\Roaming\\uv\\python\\cpython-3.11-windows-x86_64-none\\Lib',
+ 'C:\\Users\\TECH-GENIUSES\\AppData\\Roaming\\uv\\python\\cpython-3.11-windows-x86_64-none',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio\\.venv',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio\\.venv\\Lib\\site-packages',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio\\.venv\\Lib\\site-packages\\win32',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio\\.venv\\Lib\\site-packages\\win32\\lib',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio\\.venv\\Lib\\site-packages\\pythonwin',
+ 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend '
+ 'mint\\TMI-Studio']
+59271 INFO: Appending 'datas' from .spec
+59505 INFO: checking Analysis
+59506 INFO: Building Analysis because Analysis-00.toc is non existent
+59506 INFO: Looking for Python shared library...
+59506 INFO: Using Python shared library: C:\Users\TECH-GENIUSES\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\python311.dll
+59506 INFO: Running Analysis Analysis-00.toc
+59507 INFO: Target bytecode optimization level: 0
+59507 INFO: Initializing module dependency graph...
+59520 INFO: Initializing module graph hook caches...
+59753 INFO: Analyzing modules for base_library.zip ...
+74771 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+75264 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+86841 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+94103 INFO: Caching module dependency graph...
+94333 INFO: Analyzing C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\desktop_web.py
+94481 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+96193 INFO: Processing standard module hook 'hook-uvicorn.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+102686 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+103036 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+106962 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+106971 INFO: SetuptoolsInfo: initializing cached setuptools info...
+138896 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+141204 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+145032 INFO: Processing standard module hook 'hook-anyio.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+154510 INFO: Processing standard module hook 'hook-pydantic.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+163319 INFO: Processing standard module hook 'hook-zoneinfo.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+163454 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+172823 INFO: Processing standard module hook 'hook-opentelemetry.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+176259 INFO: Processing standard module hook 'hook-sqlite3.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+181641 INFO: Processing standard module hook 'hook-playwright.sync_api.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\playwright\\_impl\\__pyinstaller'
+194969 INFO: Processing standard module hook 'hook-PIL.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+195503 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+200211 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+201418 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+203161 INFO: Processing standard module hook 'hook-pythoncom.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+204481 INFO: Processing standard module hook 'hook-pywintypes.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+207135 INFO: Processing standard module hook 'hook-comtypes.client.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+214121 INFO: Processing pre-safe-import-module hook 'hook-win32com.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\pre_safe_import_module'
+215407 INFO: Processing standard module hook 'hook-win32com.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+219786 INFO: Processing standard module hook 'hook-webview.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\webview\\__pyinstaller'
+223447 INFO: Processing pre-safe-import-module hook 'hook-gi.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+224308 INFO: Processing standard module hook 'hook-clr.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\pythonnet\\_pyinstaller'
+224628 INFO: Processing standard module hook 'hook-clr_loader.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+225319 INFO: Processing standard module hook 'hook-pycparser.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+226059 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+226064 INFO: Processing pre-find-module-path hook 'hook-distutils.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+231344 INFO: Processing standard module hook 'hook-distutils.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+231722 INFO: Processing standard module hook 'hook-_osx_support.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+232124 INFO: Processing standard module hook 'hook-distutils.util.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+235181 INFO: Processing pre-find-module-path hook 'hook-tkinter.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+235186 INFO: TclTkInfo: initializing cached Tcl/Tk info...
+238405 INFO: Processing standard module hook 'hook-_tkinter.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+238469 INFO: Analyzing hidden import 'tmi.__main__'
+239865 INFO: Analyzing hidden import 'uvicorn.__main__'
+239870 INFO: Analyzing hidden import 'uvicorn.lifespan'
+239874 INFO: Analyzing hidden import 'uvicorn.lifespan.off'
+239885 INFO: Analyzing hidden import 'uvicorn.lifespan.on'
+239993 INFO: Analyzing hidden import 'uvicorn.loops'
+239998 INFO: Analyzing hidden import 'uvicorn.loops.asyncio'
+240010 INFO: Analyzing hidden import 'uvicorn.loops.auto'
+240024 INFO: Analyzing hidden import 'uvicorn.loops.zuvloop'
+240043 INFO: Analyzing hidden import 'uvicorn.protocols.http.auto'
+240049 INFO: Analyzing hidden import 'uvicorn.protocols.websockets.auto'
+240055 INFO: Analyzing hidden import 'uvicorn.workers'
+240081 INFO: Analyzing hidden import 'webview.__pyinstaller'
+240092 INFO: Analyzing hidden import 'webview.__pyinstaller.hook-webview'
+240176 INFO: Processing pre-safe-import-module hook 'hook-importlib_metadata.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+240180 INFO: Setuptools: 'importlib_metadata' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.importlib_metadata'!
+240181 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+240388 INFO: Processing standard module hook 'hook-win32ctypes.core.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+252260 INFO: Analyzing hidden import 'webview._version'
+252266 INFO: Analyzing hidden import 'playwright.__main__'
+252275 INFO: Analyzing hidden import 'playwright._impl.__pyinstaller'
+252282 INFO: Analyzing hidden import 'playwright._impl._async_base'
+252310 INFO: Analyzing hidden import 'playwright.async_api'
+252355 INFO: Processing standard module hook 'hook-playwright.async_api.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\playwright\\_impl\\__pyinstaller'
+257760 INFO: Analyzing hidden import 'fastapi.__main__'
+257799 INFO: Analyzing hidden import 'fastapi.middleware.cors'
+257861 INFO: Analyzing hidden import 'fastapi.middleware.gzip'
+257920 INFO: Analyzing hidden import 'fastapi.middleware.httpsredirect'
+257939 INFO: Analyzing hidden import 'fastapi.middleware.trustedhost'
+257966 INFO: Analyzing hidden import 'fastapi.middleware.wsgi'
+258002 INFO: Analyzing hidden import 'fastapi.templating'
+258037 INFO: Analyzing hidden import 'fastapi.testclient'
+259331 INFO: Processing standard module hook 'hook-certifi.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+261132 INFO: Processing standard module hook 'hook-pygments.py' from 'C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'

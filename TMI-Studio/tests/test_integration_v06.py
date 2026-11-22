@@ -216,6 +216,62 @@ def test_speak_free_sapi_without_key(client):
     assert bad.status_code == 400 and "English only" in bad.json()["detail"]
 
 
+def test_voice_approval_is_bound_to_exact_input(client):
+    c, app, studio, fake = client()
+    first = c.post("/api/voice/speak", json={"text": "First reply"}).json()["approval"]
+    c.post(f"/api/approvals/{first['id']}/approve")
+    changed = c.post("/api/voice/speak", json={"text": "Second reply", "approval_id": first["id"]})
+    assert changed.status_code == 400 and not fake.other
+
+    audio = c.post("/api/voice/transcribe", files={"file": ("one.webm", b"first audio", "audio/webm")}).json()
+    c.post(f"/api/approvals/{audio['approval']['id']}/approve")
+    other = c.post("/api/voice/transcribe", files={"file": ("two.webm", b"other audio", "audio/webm")}).json()
+    changed = c.post(f"/api/voice/transcribe?upload_id={other['upload_id']}&approval_id={audio['approval']['id']}")
+    assert changed.status_code == 400 and not fake.other
+
+
+def test_voice_upload_limit_and_vision_conversation_scope(client, make, tmp_path, monkeypatch):
+    from tmi.tools import voice
+    from tmi.chat_files import attach_chat_file
+
+    c, app, studio, fake = client({"OPENAI_API_KEY": ""})
+    monkeypatch.setattr(voice, "MAX_AUDIO_BYTES", 4)
+    too_large = c.post("/api/voice/transcribe", files={"file": ("speech.webm", b"12345", "audio/webm")})
+    assert too_large.status_code == 413
+    assert not list((studio.settings.data_dir / "media" / "voice" / "uploads").glob("*.webm"))
+
+    agent = studio.active_agent()
+    src = tmp_path / "scope.png"
+    Image.new("RGB", (8, 8), "lime").save(src)
+    item = attach_chat_file(studio, agent["id"], src)
+    other = c.post("/api/conversations", json={}).json()["id"]
+    blocked = c.post("/api/vision", json={"path": item["path"], "conversation_id": other,
+                                           "question": "What color?"})
+    assert blocked.status_code == 400 and not fake.other
+
+
+def test_vision_approval_is_bound_to_image_and_question(client, tmp_path, monkeypatch):
+    from tmi.chat_files import attach_chat_file
+    from tmi.tools import vision
+
+    c, app, studio, fake = client()
+    agent = studio.active_agent()
+    conv = studio.db.active_conversation_id(agent["id"])
+    src = tmp_path / "approved.png"
+    Image.new("RGB", (8, 8), "red").save(src)
+    item = attach_chat_file(studio, agent["id"], src)
+    calls = []
+    monkeypatch.setattr(vision, "analyze_image", lambda *args, **kwargs: calls.append(kwargs) or
+                        {"text": "red", "provider": "openai", "fallback_notice": ""})
+    request = {"path": item["path"], "conversation_id": conv, "question": "What colour?"}
+    approval = c.post("/api/vision", json=request).json()["approval"]
+    c.post(f"/api/approvals/{approval['id']}/approve")
+    changed = c.post("/api/vision", json={**request, "question": "Read the text", "approval_id": approval["id"]})
+    assert changed.status_code == 400 and calls == []
+    approved = c.post("/api/vision", json={**request, "approval_id": approval["id"]})
+    assert approved.status_code == 200 and approved.json()["text"] == "red" and len(calls) == 1
+
+
 # ---------------------------------------------------------------- scheduler
 def test_scheduler_callback_starts_capped_auto_run(make):
     from tmi.scheduler import Scheduler
@@ -317,6 +373,8 @@ def test_allow_session_is_not_an_agent_tool(make, client, monkeypatch):
     c, app, studio2, _ = client()
     assert not any("allow" in n for n in c.get("/api/tools").json()["tools"])
     monkeypatch.setattr(dc, "_CTRL", dc.DesktopController(_Backend(), screenshot_dir=Path(studio2.settings.data_dir)))
+    assert c.get("/api/desktop/session").json()["allow"] is False
+    assert c.post("/api/desktop/session", json={"allow": "false"}).status_code == 400
     assert c.get("/api/desktop/session").json()["allow"] is False
     assert c.post("/api/desktop/session", json={"allow": True}).json()["allow"] is True
 

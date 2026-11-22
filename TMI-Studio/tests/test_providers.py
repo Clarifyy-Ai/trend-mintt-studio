@@ -1,6 +1,8 @@
 import base64
 import json
 
+import pytest
+
 from tmi.catalog import PROVIDERS, VERIFIED_ON
 from tmi.http_client import HttpResponse
 from tmi.paths import project_root
@@ -9,6 +11,7 @@ from tmi.providers import (
     gemini_text,
     gemini_video,
     kling_text_to_video,
+    llm_text,
     runway_text_to_video,
     serper_search,
     tavily_search,
@@ -41,6 +44,33 @@ def test_catalog_has_docs_and_a_verification_date():
         assert spec["docs"].startswith("https://"), name
         assert spec["endpoint"].startswith("POST ") or spec["endpoint"].startswith("GET "), name
         assert spec["manual_fallback"]
+
+
+@pytest.mark.parametrize("provider,operation", [
+    ("openai", "web_answer"), ("openai", "code_propose_fix"),
+    ("gemini", "web_answer"), ("gemini", "code_propose_fix"),
+])
+def test_cloud_llm_text_preserves_approved_operation(tmp_path, provider, operation):
+    keys = {"OPENAI_API_KEY": "sk-fake-openai"} if provider == "openai" else {"GEMINI_API_KEY": "fake-gemini"}
+    desk = live(tmp_path, **keys)
+    calls = []
+
+    def transport(method, url, headers, body, timeout):
+        calls.append((method, url))
+        payload = ({"choices": [{"message": {"content": "done"}}]} if provider == "openai" else
+                   {"candidates": [{"content": {"parts": [{"text": "done"}]}}]})
+        return HttpResponse(200, {}, json.dumps(payload).encode())
+
+    try:
+        approval_id = grant(desk, provider, operation)
+        result = llm_text(desk.settings, desk.gate, transport, provider=provider, prompt="task",
+                          operation=operation, approval_id=approval_id)
+        assert result["text"] == "done" and len(calls) == 1
+        assert desk.db.get_approval(approval_id)["status"] == "consumed"
+        assert any(row["approval_id"] == approval_id and row["operation"] == operation
+                   for row in desk.db.ledger())
+    finally:
+        desk.close()
 
 
 def test_openai_and_gemini_shapes(tmp_path):

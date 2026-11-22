@@ -181,11 +181,8 @@
     renderMessages(d.messages); return d.messages;
   }
   async function typeOut(bubble, text) {
-    // Streaming feel: reveal the finished reply progressively, then render markdown.
-    bubble.classList.add("caret");
-    const step = Math.max(2, Math.ceil(text.length / 160));
-    for (let i = 0; i < text.length; i += step) { bubble.textContent = text.slice(0, i); if (i % (step * 6) === 0) scrollDown(); await sleep(12); }
-    bubble.classList.remove("caret"); bubble.innerHTML = markdown(text); scrollDown();
+    // These modes return a finished result. Only Auto uses real provider token events.
+    bubble.innerHTML = markdown(text); scrollDown();
   }
   function pending() {
     $("#empty").hidden = true;
@@ -386,7 +383,7 @@
     if (!approvalId) { $("#empty").hidden = true; $("#messages").appendChild(msgEl("user", esc(text))); }
     const ph = pending();
     try {
-      const r = await api("/api/vision", { method: "POST", body: { path: state.lastImage, question: text, approval_id: approvalId || "" } });
+      const r = await api("/api/vision", { method: "POST", body: { path: state.lastImage, conversation_id: state.conv, question: text, approval_id: approvalId || "" } });
       ph.remove();
       if (r.status === "approval_required") { approvalCard(r.approval, () => withBusy(() => describeImage(text, r.approval.id))); return; }
       const el = msgEl("assistant", "", "vision" + (r.provider ? " · " + r.provider : "")); $("#messages").appendChild(el);
