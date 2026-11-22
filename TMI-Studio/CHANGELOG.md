@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-11-22
+
+- New web UI (FastAPI + static HTML/JS) served on 127.0.0.1 only. Run it with
+  `run_tmi.bat web` / `python -m tmi web`, or the "TMI Studio" desktop exe
+  (pywebview window, built from `TMI Studio.spec`).
+- Auto chat: a step-by-step agent that picks tools, streams progress, and stops
+  for approvals; runs can be cancelled.
+- Image (OpenAI / Gemini), video (Runway / Kling) and web research tools.
+- Code workspace: open a folder, browse/edit files, review AI edits (accept/
+  reject, undo), and an approval-gated terminal with risk levels; dangerous
+  commands are blocked outright.
+- Browser control and browser agent (Playwright). Passwords, OTPs and card
+  fields are handed to the user in a pop-up; CAPTCHAs are solved by the user.
+- Connectors via MCP (stdio / HTTP), e.g. GitHub, Gmail, Drive, Calendar.
+- Ollama (local, default `qwen2.5:7b`) as a free fallback brain; loopback only
+  unless explicitly allowed.
+- Settings: live/mock mode, budget, provider keys, Ollama URL/model.
 ## 0.4.14 — 2026-11-22
 
 - Added a conservative ordinary-language plan/submit path for registered local

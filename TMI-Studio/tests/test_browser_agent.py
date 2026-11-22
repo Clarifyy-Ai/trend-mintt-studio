@@ -75,7 +75,8 @@ def studio(tmp_path, monkeypatch):
 @pytest.fixture()
 def session(studio):
     s = bc.BrowserSession(profile_dir=studio.settings.data_dir / "profile", headless=True,
-                          screenshot_dir=studio.settings.data_dir / "media" / "screenshots", handoff=bc.HandoffQueue())
+                          screenshot_dir=studio.settings.data_dir / "media" / "screenshots", handoff=bc.HandoffQueue(),
+                          allow_loopback=True)
     yield s
     s.shutdown()
 
@@ -146,6 +147,13 @@ def test_tools_entry_shape_and_classifiers():
     assert not ba.is_irreversible({"text": "Videos"})
 
 
+def test_browser_confirmation_requires_explicit_yes():
+    for value in ("", None, "maybe", "no", "deny", "0"):
+        assert not ba.is_affirmative(value)
+    for value in ("yes", "Y", "approve", "true"):
+        assert ba.is_affirmative(value)
+
+
 def test_no_llm_request_without_granted_approval(studio):
     llm = FakeLLM([])
     pending = studio.gate.request_spend(provider="openai", operation="browser_task", amount_usd=1.0)
@@ -213,6 +221,23 @@ def test_irreversible_click_requires_confirm_and_deny_blocks(studio, session, si
     assert seen and seen[0]["kind"] == "confirm" and "Post" in seen[0]["prompt"]
     assert "NOT performed" in out["steps"][1]["result"]
     assert out["result"] == "Compose"  # never became POSTED
+
+
+@needs_browser
+def test_blank_confirmation_does_not_post(studio, session, site):
+    llm = FakeLLM([
+        lambda u: ("browser_open", {"url": site + "/compose"}),
+        lambda u: ("browser_click", {"ref": ref_for(u, "button 'Post")}),
+        lambda u: ("finish", {"summary": "not posted", "result": re.search(r"Title: (.*)", u).group(1)}),
+    ])
+    stop = threading.Event()
+    answer(session.handoff, lambda _p: "", stop)
+    try:
+        out = run(studio, session, llm)
+    finally:
+        stop.set()
+    assert out["result"] == "Compose"
+    assert "NOT performed" in out["steps"][1]["result"]
 
 
 @needs_browser

@@ -14,12 +14,14 @@ Safety rules:
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import threading
 import uuid
 from pathlib import Path
 
-from tmi.tools.code_assist import CodeAssist, WorkspaceError, _protected, parse_test_command
+from tmi.tools.code_assist import (CodeAssist, WorkspaceError, _protected, atomic_write_json, parse_test_command,
+                                   read_json)
 
 TREE_IGNORE = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
                ".mypy_cache", ".pytest_cache", ".idea", ".tox"}
@@ -41,14 +43,65 @@ CODING_SYSTEM = (
 )
 
 
+KEEP_DONE_EDITS = 20
+
+
+def _hash(text: str | None) -> str | None:
+    return None if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _state_file(data_dir) -> Path | None:
+    return Path(data_dir) / "code_workspace" / "state.json" if data_dir else None
+
+
 class Workspace:
-    def __init__(self, root, settings=None):
-        self.assist = CodeAssist(root, settings=settings)
+    def __init__(self, root, settings=None, state_dir=None):
+        self.state_dir = Path(state_dir) if state_dir else (
+            Path(settings.data_dir) if getattr(settings, "data_dir", None) else None)
+        self.assist = CodeAssist(root, settings=settings, state_dir=self.state_dir)
         self.root = self.assist.root
         self.settings = settings
         self.edits: dict[str, dict] = {}
-        self.auto_accept = False
         self._lock = threading.Lock()
+        self.__dict__["auto_accept"] = False
+        self._load_state()
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "auto_accept" and "edits" in self.__dict__:
+            self._save_state()  # the server flips this attribute directly
+
+    @property
+    def data_dir(self) -> Path | None:
+        base = getattr(self.settings, "data_dir", None)
+        return Path(base) if base else self.state_dir
+
+    # ---- persistence ----------------------------------------------------------
+    def _load_state(self) -> None:
+        f = _state_file(self.state_dir)
+        state = read_json(f, None) if f else None
+        if not isinstance(state, dict) or state.get("root") != str(self.root):
+            return
+        self.__dict__["auto_accept"] = bool(state.get("auto_accept"))
+        for edit in state.get("edits") or []:
+            if isinstance(edit, dict) and edit.get("id") and "new" in edit:
+                edit.setdefault("old", None)  # base text is not stored; base_hash guards staleness
+                self.edits[edit["id"]] = edit
+
+    def _save_state(self) -> None:
+        f = _state_file(self.state_dir)
+        if not f:
+            return
+        pending = [e for e in self.edits.values() if e["status"] == "pending"]
+        done = [e for e in self.edits.values() if e["status"] != "pending"][-KEEP_DONE_EDITS:]
+        keep = {e["id"] for e in pending + done}
+        for k in [k for k in self.edits if k not in keep]:
+            del self.edits[k]
+        edits = [{k: v for k, v in e.items() if k != "old"} for e in self.edits.values()]
+        try:
+            atomic_write_json(f, {"root": str(self.root), "auto_accept": self.auto_accept, "edits": edits})
+        except OSError:
+            pass
 
     # ---- paths / tree -------------------------------------------------------
     def resolve(self, path: str, *, for_write: bool = False) -> Path:
@@ -93,7 +146,7 @@ class Workspace:
         original = full.read_bytes() if full.is_file() else None
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(text.encode("utf-8"))
-        self.assist._undo_stack.append({str(full): original})
+        self.assist.push_undo({str(full): original})
 
     def save(self, path: str, text: str) -> dict:
         if not isinstance(text, str):
@@ -128,9 +181,11 @@ class Workspace:
                                             fromfile="/dev/null" if old is None else f"a/{rel}",
                                             tofile=f"b/{rel}"))
         edit = {"id": uuid.uuid4().hex[:10], "path": rel, "old": old, "new": new_text, "diff": diff,
-                "is_new": old is None, "status": "pending", "run_id": run_id, "note": note}
+                "is_new": old is None, "status": "pending", "run_id": run_id, "note": note,
+                "base_hash": _hash(old)}
         with self._lock:
             self.edits[edit["id"]] = edit
+            self._save_state()
         if self.auto_accept:
             self.accept(edit["id"])
         return edit
@@ -148,11 +203,13 @@ class Workspace:
                 raise WorkspaceError(f"Edit is already {edit['status']}")
             full = self.resolve(edit["path"], for_write=True)
             now = full.read_bytes().decode("utf-8", errors="replace") if full.is_file() else None
-            if now != edit["old"]:
+            if _hash(now) != edit.get("base_hash", _hash(edit.get("old"))):
                 edit["status"] = "stale"
+                self._save_state()
                 raise WorkspaceError(f"{edit['path']} changed since the edit was proposed; ask again")
             self._write(full, edit["new"])
             edit["status"] = "accepted"
+            self._save_state()
         return public_edit(edit)
 
     def reject(self, edit_id: str) -> dict:
@@ -160,6 +217,7 @@ class Workspace:
             edit = self._edit(edit_id)
             if edit["status"] == "pending":
                 edit["status"] = "rejected"
+                self._save_state()
         return public_edit(edit)
 
     def pending(self) -> list[dict]:
@@ -181,12 +239,17 @@ def open_workspace(root, settings=None) -> Workspace:
     path = Path(root).expanduser()
     if not path.is_absolute():
         raise WorkspaceError("Use an absolute folder path")
+    _RESTORE["done"] = True
     ws = _CURRENT.get("ws")
     if ws is not None and ws.root == path.resolve():
         ws.settings = settings or ws.settings
+        if ws.state_dir is None and ws.data_dir is not None:
+            ws.state_dir = ws.data_dir
+            ws._save_state()
         return ws
     ws = Workspace(path, settings=settings)
     _CURRENT["ws"] = ws
+    ws._save_state()  # remember the open root
     from tmi.tools import code_assist
     code_assist._WORKSPACE["current"] = ws.assist  # existing code_* tools share the same root
     if settings is not None:
@@ -194,8 +257,36 @@ def open_workspace(root, settings=None) -> Workspace:
     return ws
 
 
+_RESTORE: dict[str, bool] = {}
+
+
+def restore(data_dir, settings=None) -> Workspace | None:
+    """Reopen the workspace saved under data_dir (after an app restart)."""
+    f = _state_file(data_dir)
+    state = read_json(f, None) if f else None
+    root = state.get("root") if isinstance(state, dict) else None
+    if not root or not Path(root).is_dir():
+        return None
+    try:
+        ws = Workspace(root, settings=settings, state_dir=data_dir)
+    except (WorkspaceError, OSError):
+        return None
+    _CURRENT["ws"] = ws
+    _RESTORE["done"] = True
+    from tmi.tools import code_assist
+    code_assist._WORKSPACE["current"] = ws.assist
+    return ws
+
+
 def current() -> Workspace:
     ws = _CURRENT.get("ws")
+    if ws is None and not _RESTORE.get("done"):
+        _RESTORE["done"] = True
+        try:
+            from tmi.paths import data_dir
+            ws = restore(data_dir())
+        except Exception:  # noqa: BLE001
+            ws = None
     if ws is None:
         raise WorkspaceError("Open a workspace folder first")
     return ws
@@ -243,6 +334,21 @@ def _no_secret_file(rel: str) -> None:
         raise WorkspaceError(f"{rel} is protected (.env/.git) and is not shared with the model")
 
 
+def _run_workspace(run) -> Workspace:
+    ws = run.get("code_workspace")
+    if ws is None and run.get("code_root"):  # restored after restart
+        cur = _CURRENT.get("ws")
+        if cur is not None and str(cur.root) == run["code_root"]:
+            ws = cur
+        elif run.get("data_dir") and Path(run["code_root"]).is_dir():
+            ws = Workspace(run["code_root"], state_dir=run["data_dir"])
+        if ws is not None:
+            run["code_workspace"] = ws
+    if ws is None:
+        raise WorkspaceError("Coding run has no owner-selected workspace")
+    return ws
+
+
 def _c_plan(studio, run, args):
     steps = [str(s)[:200] for s in (args.get("steps") or []) if str(s).strip()][:12]
     if not steps:
@@ -252,7 +358,7 @@ def _c_plan(studio, run, args):
 
 
 def _c_list(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     glob = str(args.get("glob") or "**/*")
     files = [f for f in ws.assist.list_files(glob, limit=300)
              if not any(p in TREE_IGNORE for p in f.split("/"))]
@@ -260,7 +366,7 @@ def _c_list(studio, run, args):
 
 
 def _c_read(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     rel = str(args.get("path") or "")
     full = ws.resolve(rel)
     _no_secret_file(ws.rel(full))
@@ -275,7 +381,7 @@ def _c_read(studio, run, args):
 
 
 def _c_search(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     hits = [h for h in ws.assist.search(str(args.get("regex") or ""), str(args.get("glob") or "**/*"))
             if not _protected(Path(h["path"]))][:40]
     return {"matches": [{**h, "text": _redact(studio, h["text"][:160])} for h in hits]}
@@ -290,7 +396,7 @@ def _edit_result(studio, run, edit: dict):
 
 
 def _c_write(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     content = args.get("content")
     if not isinstance(content, str):
         return {"error": "content must be a string"}
@@ -298,7 +404,7 @@ def _c_write(studio, run, args):
 
 
 def _c_edit(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     rel = str(args.get("path") or "")
     old_s, new_s = args.get("old"), args.get("new")
     if not isinstance(old_s, str) or not isinstance(new_s, str) or not old_s:
@@ -312,22 +418,22 @@ def _c_edit(studio, run, args):
     return _edit_result(studio, run, ws.propose(rel, text.replace(old_s, new_s, 1), run_id=run["id"]))
 
 
-def _propose_terminal(studio, command: str, reason: str) -> dict:
+def _propose_terminal(studio, run, command: str, reason: str) -> dict:
     from tmi.tools import terminal
 
-    rec = terminal.get_manager(studio).propose(command, "powershell", str(current().root), reason)
+    rec = terminal.get_manager(studio).propose(command, "powershell", str(_run_workspace(run).root), reason)
     return {"status": "proposed; not run", "id": rec["id"], "risk": rec["risk"],
             "note": "The owner must press Run in the terminal panel; you will not see the output.",
             "__ui__": {"terminal": terminal.get_manager(studio)._public(rec)}}
 
 
 def _c_tests(studio, run, args):
-    ws = current()
+    ws = _run_workspace(run)
     command = str(args.get("command") or "python -m pytest -q").strip()
     try:
         parse_test_command(command)
     except WorkspaceError as exc:
-        out = _propose_terminal(studio, command, "Requested by the coding agent as a test command")
+        out = _propose_terminal(studio, run, command, "Requested by the coding agent as a test command")
         out["note"] = f"{exc} It was proposed in the terminal panel instead. " + out["note"]
         return out
     run["test_runs"] = run.get("test_runs", 0) + 1
@@ -342,7 +448,7 @@ def _c_command(studio, run, args):
     command = str(args.get("command") or "").strip()
     if not command:
         return {"error": "command is required"}
-    return _propose_terminal(studio, command, str(args.get("reason") or ""))
+    return _propose_terminal(studio, run, command, str(args.get("reason") or ""))
 
 
 def _tools():
@@ -382,7 +488,10 @@ def start_coding_run(studio, agent: dict, conv_id: str, text: str, chat_approval
     from tmi import auto_agent
 
     ws = current()
+    if ws.data_dir is not None and ws.data_dir.resolve() != Path(studio.settings.data_dir).resolve():
+        raise WorkspaceError("Selected code workspace belongs to another local profile")
     run = auto_agent.start_run(studio, agent, conv_id, text, chat_approval)
+    run["code_workspace"] = ws
     run["transcript"][0] = {"role": "system", "content": CODING_SYSTEM + f"\nWorkspace root: {ws.root.name}"}
     # keep only the last 4 prior messages for coding runs (token economy)
     head, rest = run["transcript"][:1], run["transcript"][1:]
@@ -403,7 +512,7 @@ def compact_transcript(run: dict) -> None:
 
 def execute_action(studio, run, action: dict) -> dict:
     if action["do"] == "accept_edit":
-        edit = current().accept(action["edit_id"])
+        edit = _run_workspace(run).accept(action["edit_id"])
         return {"status": "applied", "path": edit["path"]}
     raise ValueError(f"Unknown action {action['do']}")
 

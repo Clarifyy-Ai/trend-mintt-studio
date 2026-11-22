@@ -163,8 +163,53 @@
       return `<div class="dl ${cls}">${esc(l) || " "}</div>`;
     }).join("");
   }
+  // Side-by-side: pair unified-diff hunks into aligned old/new rows.
+  function sideRows(diff) {
+    const rows = []; let o = 0, n = 0, dels = [], adds = [];
+    const flush = () => {
+      const k = Math.max(dels.length, adds.length);
+      for (let i = 0; i < k; i++) rows.push({ l: dels[i] || null, r: adds[i] || null, pair: !!(dels[i] && adds[i]) });
+      dels = []; adds = [];
+    };
+    for (const l of diff.split("\n")) {
+      if (l.startsWith("+++") || l.startsWith("---")) continue;
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)/.exec(l);
+      if (m) { flush(); o = +m[1]; n = +m[2]; rows.push({ hunk: l }); continue; }
+      if (l[0] === "-") dels.push({ no: o++, text: l.slice(1), cls: "del" });
+      else if (l[0] === "+") adds.push({ no: n++, text: l.slice(1), cls: "add" });
+      else if (l[0] === "\\") continue;
+      else { flush(); if (l === "" ) continue; const t = l.slice(1); rows.push({ l: { no: o++, text: t, cls: "" }, r: { no: n++, text: t, cls: "" } }); }
+    }
+    flush();
+    return rows;
+  }
+  function wordMark(a, b) {  // common prefix/suffix; mark the changed middle
+    let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    const mk = (t) => (p === 0 && s === 0) || p + s >= t.length ? esc(t) : esc(t.slice(0, p)) + "<mark>" + esc(t.slice(p, t.length - s)) + "</mark>" + esc(t.slice(t.length - s));
+    return [mk(a), mk(b)];
+  }
+  function sideHtml(diff) {
+    const L = [], R = [];
+    for (const row of sideRows(diff)) {
+      if (row.hunk) { const h = `<div class="sl at"><span class="ln"></span>${esc(row.hunk)}</div>`; L.push(h); R.push(h); continue; }
+      let lt = row.l ? esc(row.l.text) : "", rt = row.r ? esc(row.r.text) : "";
+      if (row.pair) [lt, rt] = wordMark(row.l.text, row.r.text);
+      L.push(row.l ? `<div class="sl ${row.l.cls}"><span class="ln">${row.l.no}</span>${lt || " "}</div>` : '<div class="sl empty"><span class="ln"></span> </div>');
+      R.push(row.r ? `<div class="sl ${row.r.cls}"><span class="ln">${row.r.no}</span>${rt || " "}</div>` : '<div class="sl empty"><span class="ln"></span> </div>');
+    }
+    return `<div class="cw-side"><div class="cw-sidepane" data-side="l">${L.join("")}</div><div class="cw-sidepane" data-side="r">${R.join("")}</div></div>`;
+  }
+  function diffMode() { try { return localStorage.getItem("tm-diffmode") || "unified"; } catch (_) { return "unified"; } }
   function renderDiffs() {
-    $("#cwDiff").innerHTML = S.diffs.length ? S.diffs.map((d) => `<section class="cw-diffcard"><header><strong>${esc(d.path)}</strong>${d.is_new ? ' <span class="badge-new">new</span>' : ""}<span class="sp"></span><button class="btn small primary" data-accept="${d.id}">Accept</button><button class="btn small" data-reject="${d.id}">Reject</button></header><pre class="cw-diffbody">${diffHtml(d.diff)}</pre></section>`).join("") : '<p class="muted">No pending changes.</p>';
+    const mode = diffMode();
+    const toggle = `<div class="cw-difftoggle" role="group" aria-label="Diff layout"><button class="btn small${mode === "unified" ? " on" : ""}" data-diffmode="unified">Unified</button><button class="btn small${mode === "side" ? " on" : ""}" data-diffmode="side">Side-by-side</button></div>`;
+    $("#cwDiff").innerHTML = S.diffs.length ? toggle + S.diffs.map((d) => `<section class="cw-diffcard"><header><strong>${esc(d.path)}</strong>${d.is_new ? ' <span class="badge-new">new</span>' : ""}<span class="sp"></span><button class="btn small primary" data-accept="${d.id}">Accept</button><button class="btn small" data-reject="${d.id}">Reject</button></header>${mode === "side" ? sideHtml(d.diff) : `<pre class="cw-diffbody">${diffHtml(d.diff)}</pre>`}</section>`).join("") : '<p class="muted">No pending changes.</p>';
+    $("#cwDiff").querySelectorAll(".cw-side").forEach((box) => {
+      const [a, b] = box.querySelectorAll(".cw-sidepane"); let lock = false;
+      const sync = (src, dst) => () => { if (lock) return; lock = true; dst.scrollLeft = src.scrollLeft; dst.scrollTop = src.scrollTop; requestAnimationFrame(() => { lock = false; }); };
+      a.addEventListener("scroll", sync(a, b)); b.addEventListener("scroll", sync(b, a));
+    });
   }
   async function decide(id, decision) {
     try {
@@ -180,7 +225,8 @@
     let el = document.getElementById("term-" + c.id);
     if (!el) { el = document.createElement("div"); el.id = "term-" + c.id; el.className = "cw-term-item"; $("#cwTermOut").appendChild(el); }
     const out = [c.stdout, c.stderr].filter(Boolean).join("\n");
-    const actions = c.status === "pending" ? `<button class="btn small primary" data-run="${c.id}">Run</button><button class="btn small" data-deny="${c.id}">Dismiss</button>` : "";
+    const actions = c.status === "pending" ? `<button class="btn small primary" data-run="${c.id}">Run</button><button class="btn small" data-deny="${c.id}">Dismiss</button>`
+      : c.status === "running" ? `<button class="btn small" data-stop="${c.id}">Stop</button>` : "";
     el.innerHTML = `<div class="cw-term-head"><span class="risk ${esc(c.risk)}">${esc(c.risk)}</span><code>${esc(c.command)}</code><span class="sp"></span><span class="muted">${esc(c.status)}${c.exit_code !== undefined && c.exit_code !== null ? " · exit " + c.exit_code : ""}</span>${actions}</div>${c.reason ? `<div class="muted small">${esc(c.reason)}</div>` : ""}${out ? `<pre>${esc(out)}</pre>` : ""}`;
     $("#cwTermOut").scrollTop = 1e9;
   }
@@ -193,12 +239,41 @@
   async function termRun(id) {
     try {
       let r = await api(`/api/code/terminal/${id}/run`, { method: "POST" }); termCard({ ...r.command, status: "running" });
+      if (window.EventSource && await termStream(id)) return;
       for (let i = 0; i < 1200; i++) {
         await sleep(i < 10 ? 300 : 1000);
         r = await api(`/api/code/terminal/${id}`); termCard(r.command);
         if (!["approved", "running"].includes(r.command.status)) break;
       }
     } catch (e) { note(e.message, true); }
+  }
+
+  // Live output over SSE; resolves true when the command finished, false to fall back to polling.
+  function termStream(id) {
+    return new Promise((resolve) => {
+      const el = document.getElementById("term-" + id); if (!el) return resolve(false);
+      let pre = el.querySelector("pre"); if (!pre) { pre = document.createElement("pre"); el.appendChild(pre); }
+      pre.textContent = "";
+      const es = new EventSource(`/api/code/terminal/${id}/stream`); let got = false, done = false;
+      const finish = async (ok) => {
+        if (done) return; done = true; es.close();
+        if (ok) { try { termCard((await api(`/api/code/terminal/${id}`)).command); } catch (_) {} }
+        resolve(ok);
+      };
+      es.addEventListener("line", (e) => {
+        got = true; const d = JSON.parse(e.data);
+        const span = document.createElement("span"); if (d.stream === "stderr") span.className = "err";
+        span.textContent = d.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "") + "\n"; pre.appendChild(span);
+        pre.scrollTop = 1e9; $("#cwTermOut").scrollTop = 1e9;
+      });
+      es.addEventListener("exit", () => finish(true));
+      es.addEventListener("error", (e) => { if (e.data) { try { note(JSON.parse(e.data).message, true); } catch (_) {} } });
+      es.onerror = () => { if (!done) finish(false); };  // connection lost: polling picks up
+      void got;
+    });
+  }
+  async function termStop(id) {
+    try { await api(`/api/code/terminal/${id}/stop`, { method: "POST" }); note("Stopping…"); } catch (e) { note(e.message, true); }
   }
 
   // ---------- AI panel ----------
@@ -336,11 +411,14 @@
     $("#cwDiff").addEventListener("click", (e) => {
       const a = e.target.closest("[data-accept]"), r = e.target.closest("[data-reject]");
       if (a) decide(a.dataset.accept, "accept"); if (r) decide(r.dataset.reject, "reject");
+      const m = e.target.closest("[data-diffmode]");
+      if (m) { try { localStorage.setItem("tm-diffmode", m.dataset.diffmode); } catch (_) {} renderDiffs(); }
     });
     $("#cwTermForm").addEventListener("submit", termPropose);
     $("#cwTermOut").addEventListener("click", async (e) => {
       const run = e.target.closest("[data-run]"), deny = e.target.closest("[data-deny]");
       if (run) termRun(run.dataset.run);
+      const stop = e.target.closest("[data-stop]"); if (stop) termStop(stop.dataset.stop);
       if (deny) { try { termCard((await api(`/api/code/terminal/${deny.dataset.deny}/deny`, { method: "POST" })).command); } catch (err) { note(err.message, true); } }
     });
     $("#cwAiForm").addEventListener("submit", aiSend);

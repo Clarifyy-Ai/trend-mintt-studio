@@ -32,7 +32,9 @@ for line in sys.stdin:
     elif m == "tools/call":
         args = msg["params"]["arguments"]
         res = {"content": [{"type": "text", "text": "found 2 issues for " + args.get("q", "") +
-                            " env=" + os.environ.get("FAKE_TOKEN", "") + " " + "y" * 3000}]}
+                            " env=" + os.environ.get("FAKE_TOKEN", "") +
+                            " inherited_openai=" + os.environ.get("OPENAI_API_KEY", "not-present") +
+                            " " + "y" * 3000}]}
     else:
         print(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "nope"}}), flush=True)
         continue
@@ -62,7 +64,8 @@ def _add_github(studio, script, policies=None):
     mcp_client.refresh_tools(studio.settings, "github")
 
 
-def test_stdio_initialize_list_call_and_cleanup(tmp_path, server_script):
+def test_stdio_initialize_list_call_and_cleanup(tmp_path, server_script, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "PARENT_ONLY_TEST_KEY")
     session = mcp_client.StdioSession(sys.executable, [str(server_script)], {"FAKE_TOKEN": TOKEN},
                                       tmp_path / "mcp.log", [TOKEN])
     client = mcp_client.Client(session)
@@ -70,6 +73,8 @@ def test_stdio_initialize_list_call_and_cleanup(tmp_path, server_script):
     assert [t["name"] for t in client.list_tools()] == ["search_issues", "delete_repo"]
     res = client.call_tool("search_issues", {"q": "bug"})
     assert "found 2 issues for bug" in res["content"][0]["text"]
+    assert "inherited_openai=not-present" in res["content"][0]["text"]
+    assert "PARENT_ONLY_TEST_KEY" not in res["content"][0]["text"]
     with pytest.raises(mcp_client.MCPError):
         session.request("bogus", {}, 5)
     client.close()
@@ -114,6 +119,7 @@ def test_registry_persists_without_secrets(make, server_script):
     studio, *_ = make([])
     studio.settings.env_file = studio.settings.project_root / ".env"
     client = TestClient(create_app(studio))
+    client.get("/")
     r = client.post("/api/connectors", json={"name": "github", "type": "stdio", "command": sys.executable,
                                              "args": [str(server_script)], "secrets": {"FAKE_TOKEN": TOKEN}})
     assert r.status_code == 200, r.text

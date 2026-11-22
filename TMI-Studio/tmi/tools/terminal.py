@@ -5,6 +5,9 @@ approval, except optional auto-approval of "low" risk commands when
 TMI_TERMINAL_AUTO_LOW=1 (env or settings attribute terminal_auto_low).
 "blocked" commands never run, approved or not. Output is clipped and redacted.
 Records live in memory and are appended to <data_dir>/terminal/commands.jsonl.
+Open proposals (pending / approved-not-run) are also kept in <data_dir>/terminal/open.json
+so they survive a restart; approved-but-not-run records come back as pending
+(a fresh approval is required). Commands containing secrets are never persisted.
 """
 
 from __future__ import annotations
@@ -63,12 +66,21 @@ _LOW = re.compile(
     r"test-path|get-item|head|tail|wc|tree)\b",
     re.IGNORECASE,
 )
-_CHAIN = re.compile(r"[;&|`]|\$\(")
+_CHAIN = re.compile(r"[;&|`<>\r\n]|\$\(")
+# Auto-approval must use whole, fixed commands. Prefix classification is useful
+# for displaying risk, but it cannot prove a shell command has no second action.
+_AUTO_LOW = frozenset({
+    "pwd", "get-location", "whoami", "hostname", "get-date", "date", "ver",
+    "git status", "git --version", "python --version", "python -v",
+    "node --version", "npm --version", "pip --version",
+})
 
 
 def classify(command: str) -> str:
     """Return 'blocked' | 'high' | 'medium' | 'low'. Deterministic, regex only."""
     text = (command or "").strip()
+    if "\x00" in text:
+        return "blocked"
     low = text.lower()
     if any(re.search(p, low) for p in _BLOCKED):
         return "blocked"
@@ -142,8 +154,42 @@ class TerminalManager:
         self.data_dir = Path(data_dir)
         self.settings = settings
         self.log_path = self.data_dir / "terminal" / "commands.jsonl"
+        self.state_path = self.data_dir / "terminal" / "open.json"
         self.records: dict[str, dict] = {}
         self._lock = threading.Lock()
+        self._load_open()
+
+    def _load_open(self) -> None:
+        from tmi.tools.code_assist import read_json
+
+        for rec in read_json(self.state_path, []) or []:
+            if not isinstance(rec, dict) or not rec.get("id") or rec.get("status") not in ("pending", "approved"):
+                continue
+            if rec.get("risk") == "blocked" or classify(rec.get("command", "")) == "blocked":
+                continue
+            if rec["status"] == "approved":  # never run on a pre-restart approval
+                rec["status"] = "pending"
+                rec.pop("approved_at", None)
+                rec.pop("auto_approved", None)
+                rec["reapproval_required"] = True
+            self.records[rec["id"]] = rec
+        if self.records:
+            self._save_open()
+
+    def _save_open(self) -> None:
+        from tmi.tools.code_assist import atomic_write_json
+
+        keep = []
+        for rec in self.records.values():
+            if rec.get("status") not in ("pending", "approved"):
+                continue
+            if redact_output(json.dumps(rec, ensure_ascii=False), self.settings) != json.dumps(rec, ensure_ascii=False):
+                continue  # contains a secret: keep in memory only
+            keep.append(rec)
+        try:
+            atomic_write_json(self.state_path, keep)
+        except OSError:
+            pass
 
     # ---- persistence -------------------------------------------------------
     def _log(self, record: dict, event: str) -> None:
@@ -187,11 +233,12 @@ class TerminalManager:
         }
         if risk == "blocked":
             record["status"] = "blocked"
-        elif risk == "low" and self._auto_low():
+        elif risk == "low" and self._auto_low() and command.lower() in _AUTO_LOW:
             record["status"] = "approved"
             record["auto_approved"] = True
         with self._lock:
             self.records[record["id"]] = record
+            self._save_open()
         self._log(record, "propose")
         return dict(record)
 
@@ -203,6 +250,8 @@ class TerminalManager:
             raise ValueError(f"Command is '{record['status']}', not pending.")
         record["status"] = "approved"
         record["approved_at"] = _now()
+        record.pop("reapproval_required", None)
+        self._save_open()
         self._log(record, "approve")
         return dict(record)
 
@@ -211,6 +260,7 @@ class TerminalManager:
         if record["status"] in ("pending", "approved"):
             record["status"] = "denied"
             record["denied_at"] = _now()
+            self._save_open()
             self._log(record, "deny")
         return dict(record)
 
@@ -229,6 +279,7 @@ class TerminalManager:
         timeout = max(1.0, min(timeout, MAX_TIMEOUT))
         argv = build_argv(record["shell"], record["command"])
         record["status"] = "running"
+        self._save_open()  # a running command is never re-offered after restart
         started = time.monotonic()
         timed_out = False
         try:

@@ -162,6 +162,7 @@ def make(tmp_path):
                              environ=env, transport=fake)
         made.append(studio)
         agent = studio.db.get_agent(studio.active_agent()["id"])
+        agent = studio.db.update_agent(agent["id"], {"enabled_tools": agent["enabled_tools"] + ",code"})
         row = studio.gate.request_spend(provider="openai", operation="chat", amount_usd=2.0)
         studio.gate.grant(row["id"])
         conv = studio.db.active_conversation_id(agent["id"])
@@ -266,6 +267,7 @@ def test_endpoints_roundtrip(make, proj):
 
     studio, *_ = make([])
     client = TestClient(create_app(studio))
+    client.get("/")
     r = client.post("/api/code/open", json={"root": str(proj)})
     assert r.status_code == 200 and r.json()["root"] == str(proj.resolve())
     names = [e["name"] for e in client.get("/api/code/tree").json()["entries"]]

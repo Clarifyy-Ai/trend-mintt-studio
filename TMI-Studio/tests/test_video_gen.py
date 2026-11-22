@@ -95,6 +95,112 @@ def test_kling_image_to_video(env, tmp_path):
     assert "image2video" in fake.calls[0]["url"] and fake.calls[1]["url"].endswith("/k1")
 
 
+AK, SK = "ak-test-access", "sk-test-secret-987"
+
+
+def _kling_env(tmp_path, monkeypatch, **extra):
+    environ = {"TMI_PROVIDER_MODE": "live", "TMI_BUDGET_USD": "5", **extra}
+    settings = load_settings(tmp_path, use_process_env=False, data_path=tmp_path / "data", environ=environ)
+    db = Database(tmp_path / "state.db")
+    monkeypatch.setattr(video_gen, "_probe", lambda path: None)
+    return settings, db, Gate(settings, db)
+
+
+def _b64d(part):
+    import base64
+    return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+
+def _kling_ok(task="k9"):
+    return (
+        _json({"code": 0, "data": {"task_id": task, "task_status": "submitted"}}),
+        _json({"data": {"task_id": task, "task_status": "processing"}}),
+        _json({"data": {"task_id": task, "task_status": "succeed",
+                        "task_result": {"videos": [{"url": "https://cdn.example/k.mp4"}]}}}),
+        HttpResponse(200, {}, MP4),
+    )
+
+
+def test_kling_jwt_text_to_video(tmp_path, monkeypatch):
+    import hashlib, hmac, time as _t
+    monkeypatch.delenv("TMI_KLING_BASE_URL", raising=False)
+    settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_ACCESS_KEY=AK, KLING_SECRET_KEY=SK,
+                                    KLING_API_KEY="legacy-should-not-be-used")
+    fake = Fake(*_kling_ok())
+    result = video_gen.text_to_video(settings, gate, fake, prompt="waves", provider="kling",
+                                     approval_id=_granted(gate, "kling"), sleep=lambda s: None)
+    db.close()
+    assert result["task_id"] == "k9"
+    assert fake.calls[0]["url"] == "https://api-singapore.klingai.com/v1/videos/text2video"
+    assert fake.calls[1]["url"] == "https://api-singapore.klingai.com/v1/videos/text2video/k9"
+    body = json.loads(fake.calls[0]["body"])
+    assert body["model_name"] == "kling-v2-1" and body["prompt"] == "waves"
+    auth = fake.calls[0]["headers"]["Authorization"]
+    assert auth.startswith("Bearer ") and "legacy" not in auth
+    token = auth[len("Bearer "):]
+    h, p, s = token.split(".")
+    assert json.loads(_b64d(h)) == {"alg": "HS256", "typ": "JWT"}
+    payload = json.loads(_b64d(p))
+    now = int(_t.time())
+    assert payload["iss"] == AK
+    assert abs(payload["exp"] - (now + 1800)) <= 5 and abs(payload["nbf"] - (now - 5)) <= 5
+    expected = hmac.new(SK.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
+    assert _b64d(s) == expected
+    assert SK not in token
+    assert fake.calls[-1]["headers"] == {}
+
+
+def test_kling_jwt_deterministic():
+    token = video_gen.kling_jwt(AK, SK, now=1000)
+    payload = json.loads(_b64d(token.split(".")[1]))
+    assert payload == {"iss": AK, "exp": 2800, "nbf": 995}
+
+
+def test_kling_image2video_polling_url_and_base_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMI_KLING_BASE_URL", "https://api.klingai.com/")
+    settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_ACCESS_KEY=AK, KLING_SECRET_KEY=SK)
+    img = tmp_path / "a.png"
+    img.write_bytes(b"png")
+    fake = Fake(*_kling_ok("i7"))
+    video_gen.image_to_video(settings, gate, fake, image_path=str(img), provider="kling",
+                             approval_id=_granted(gate, "kling"), sleep=lambda s: None)
+    db.close()
+    assert fake.calls[0]["url"] == "https://api.klingai.com/v1/videos/image2video"
+    assert fake.calls[1]["url"] == "https://api.klingai.com/v1/videos/image2video/i7"
+    assert fake.calls[2]["url"] == "https://api.klingai.com/v1/videos/image2video/i7"
+
+
+def test_kling_legacy_single_key_raw_bearer(tmp_path, monkeypatch):
+    monkeypatch.delenv("TMI_KLING_BASE_URL", raising=False)
+    settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_API_KEY="legacy-raw-token")
+    fake = Fake(*_kling_ok())
+    video_gen.text_to_video(settings, gate, fake, prompt="x", provider="kling",
+                            approval_id=_granted(gate, "kling"), sleep=lambda s: None)
+    db.close()
+    assert fake.calls[0]["headers"]["Authorization"] == "Bearer legacy-raw-token"
+
+
+def test_kling_missing_keys_sends_nothing(tmp_path, monkeypatch):
+    from tmi.errors import MissingCredential
+    settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_ACCESS_KEY=AK)
+    fake = Fake()
+    with pytest.raises(MissingCredential):
+        video_gen.text_to_video(settings, gate, fake, prompt="x", provider="kling",
+                                approval_id=_granted(gate, "kling"))
+    db.close()
+    assert fake.calls == []
+
+
+def test_kling_error_redacts_secret(tmp_path, monkeypatch):
+    settings, db, gate = _kling_env(tmp_path, monkeypatch, KLING_ACCESS_KEY=AK, KLING_SECRET_KEY=SK)
+    fake = Fake(_json({"error": f"bad {SK} {AK}"}, status=401))
+    with pytest.raises(ProviderError) as exc:
+        video_gen.text_to_video(settings, gate, fake, prompt="x", provider="kling",
+                                approval_id=_granted(gate, "kling"))
+    db.close()
+    assert SK not in str(exc.value) and AK not in str(exc.value)
+
+
 def test_failed_task_surfaces_error(env):
     settings, db, gate = env
     fake = Fake(_json({"id": "t"}), _json({"status": "FAILED", "failure": "content policy"}))

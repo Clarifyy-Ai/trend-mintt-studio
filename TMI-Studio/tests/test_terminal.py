@@ -107,6 +107,17 @@ def test_auto_low(tmp_path, monkeypatch):
     assert m.propose("diskpart", reason="x")["status"] == "blocked"
 
 
+def test_auto_low_refuses_multiline_or_dynamic_shell_commands(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMI_TERMINAL_AUTO_LOW", "1")
+    m = T.TerminalManager(tmp_path)
+    for command in ("dir\nStart-Process calc.exe", "dir\nNew-Item C:\\Temp\\x",
+                    "ls <(printf secret)", "echo $env:OPENAI_API_KEY", "dir -Recurse"):
+        rec = m.propose(command, reason="inspection")
+        assert rec["status"] == "pending", command
+        with pytest.raises(PermissionError):
+            m.run(rec["id"])
+
+
 def test_tools_handlers(tmp_path, monkeypatch):
     monkeypatch.delenv("TMI_TERMINAL_AUTO_LOW", raising=False)
     tools = {t["name"]: t["handler"] for t in T.TOOLS}

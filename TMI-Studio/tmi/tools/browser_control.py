@@ -16,6 +16,7 @@ never returned to the LLM, logged, written to disk, or shown in snapshots.
 from __future__ import annotations
 
 import logging
+import ipaddress
 import os
 import queue
 import re
@@ -59,7 +60,7 @@ def _clip(text: Any, limit: int = MAX_FIELD_CHARS) -> str:
 
 
 # ---- URL safety ------------------------------------------------------------------
-def check_url(url: str) -> str:
+def check_url(url: str, *, allow_loopback: bool = False) -> str:
     """Return a normalised http(s) URL or raise BrowserError for blocked schemes."""
     raw = (url or "").strip()
     if not raw:
@@ -72,8 +73,30 @@ def check_url(url: str) -> str:
         scheme = "https"
     if scheme in BLOCKED_SCHEMES or scheme not in ALLOWED_SCHEMES:
         raise BrowserError(f"Blocked URL scheme '{scheme}:'. Only http and https are allowed.")
-    if not urlparse(raw).netloc:
+    parsed = urlparse(raw)
+    if not parsed.netloc:
         raise BrowserError("URL has no host.")
+    if parsed.username or parsed.password:
+        raise BrowserError("Credentials embedded in a URL are not allowed.")
+    try:
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError:
+        raise BrowserError("URL host is invalid.") from None
+    if not host:
+        raise BrowserError("URL has no host.")
+    if host == "localhost" or host.endswith(".localhost"):
+        if not allow_loopback:
+            raise BrowserError("Local browser destinations require an explicit test session.")
+    elif host.endswith((".local", ".internal", ".lan")):
+        raise BrowserError("Private-network browser destinations are blocked.")
+    else:
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if not address.is_global and not (allow_loopback and address.is_loopback):
+                raise BrowserError("Local or private-network browser destinations are blocked.")
     return raw
 
 
@@ -187,6 +210,7 @@ def cancel_all_user_input() -> int:
 class _Worker:
     def __init__(self):
         self._q: queue.Queue = queue.Queue()
+        self.uncertain = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tm-browser", daemon=True)
         self._thread.start()
 
@@ -210,7 +234,10 @@ class _Worker:
         try:
             return fut.result(timeout=timeout)
         except TimeoutError:
-            raise BrowserError("Browser action timed out.") from None
+            if fut.cancel():
+                raise BrowserError("Browser action timed out while queued and was cancelled before execution.") from None
+            self.uncertain.set()
+            raise BrowserError("Browser action timed out after starting; outcome unknown. Take a fresh snapshot before another action.") from None
 
     def stop(self):
         self._q.put((None, None))
@@ -286,7 +313,8 @@ class BrowserSession:
     """One persistent Chromium context with a profile dir; all calls go via the worker."""
 
     def __init__(self, profile_dir: Path | None = None, headless: bool | None = None,
-                 screenshot_dir: Path | None = None, handoff: HandoffQueue | None = None):
+                 screenshot_dir: Path | None = None, handoff: HandoffQueue | None = None,
+                 allow_loopback: bool = False):
         from tmi.paths import data_dir
         base = data_dir()
         self.profile_dir = Path(profile_dir or base / "browser_profile")
@@ -295,6 +323,7 @@ class BrowserSession:
             headless = os.environ.get("TMI_BROWSER_HEADLESS", "").lower() in ("1", "true", "yes")
         self.headless = headless
         self.handoff = handoff or HANDOFF
+        self.allow_loopback = bool(allow_loopback)
         self._worker = _Worker()
         self._pw = None
         self._ctx = None
@@ -325,7 +354,7 @@ class BrowserSession:
             accept_downloads=False, args=["--disable-features=Translate"])
         self._ctx.set_default_timeout(ACTION_TIMEOUT_MS)
         self._ctx.set_default_navigation_timeout(NAV_TIMEOUT_MS)
-        self._ctx.route(re.compile(r"^(file|chrome|chrome-extension|devtools|view-source):", re.I), lambda r: r.abort())
+        self._ctx.route("**/*", self._route_request)
         self._ctx.on("page", self._on_page)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         return self._page
@@ -333,11 +362,25 @@ class BrowserSession:
     def _on_page(self, page):
         self._page = page
 
-    def run(self, fn: Callable[[Any], Any], timeout: float = CALL_TIMEOUT_S) -> Any:
+    def _route_request(self, route):
+        try:
+            check_url(route.request.url, allow_loopback=self.allow_loopback)
+        except BrowserError:
+            route.abort()
+        else:
+            route.continue_()
+
+    def run(self, fn: Callable[[Any], Any], timeout: float = CALL_TIMEOUT_S,
+            *, recovery: bool = False) -> Any:
+        if self._worker.uncertain.is_set() and not recovery:
+            raise BrowserError("A prior browser action has an unknown outcome. Take a fresh snapshot before continuing.")
         def task():
             return fn(self._ensure())
         try:
-            return self._worker.call(task, timeout)
+            result = self._worker.call(task, timeout)
+            if recovery:
+                self._worker.uncertain.clear()
+            return result
         except BrowserError:
             raise
         except Exception as exc:
@@ -398,14 +441,15 @@ class BrowserSession:
 
     # -- public actions (any thread) --
     def open(self, url: str) -> dict:
-        target = check_url(url)
+        target = check_url(url, allow_loopback=self.allow_loopback)
         def fn(page):
             page.goto(target, wait_until="domcontentloaded")
             return self._state(page)
         return self.run(fn)
 
     def snapshot(self, max_text: int = MAX_TEXT_CHARS) -> dict:
-        return self.run(lambda page: self._snapshot(page, max(200, min(int(max_text), MAX_TEXT_CHARS))))
+        return self.run(lambda page: self._snapshot(page, max(200, min(int(max_text), MAX_TEXT_CHARS))),
+                        recovery=True)
 
     def screenshot(self, full_page: bool = False) -> dict:
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -492,7 +536,7 @@ class BrowserSession:
         return self.run(fn)
 
     def new_tab(self, url: str | None = None) -> dict:
-        target = check_url(url) if url else None
+        target = check_url(url, allow_loopback=self.allow_loopback) if url else None
         def fn(page):
             p = page.context.new_page()
             self._page = p

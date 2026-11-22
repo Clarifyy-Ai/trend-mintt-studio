@@ -11,7 +11,12 @@ Safety rules:
 
 from __future__ import annotations
 
+import base64
 import fnmatch
+import hashlib
+import json
+import os
+import tempfile
 import re
 import shlex
 import shutil
@@ -34,6 +39,42 @@ ALLOWED_TEST_PREFIXES = (
 _SHELL_META = re.compile(r"[;&|<>`$\n\r]")
 
 
+UNDO_MAX_ENTRIES = 20
+UNDO_MAX_BYTES = 8 * 1024 * 1024
+
+
+def atomic_write_json(path, data) -> None:
+    """Write JSON via temp file + os.replace so a crash never leaves a half-written file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, default=str)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def _undo_file(root: Path, state_dir) -> Path | None:
+    if not state_dir:
+        return None
+    key = hashlib.sha1(str(root).lower().encode("utf-8")).hexdigest()[:16]
+    return Path(state_dir) / "code_workspace" / f"undo-{key}.json"
+
+
 class WorkspaceError(ValueError):
     pass
 
@@ -44,14 +85,18 @@ class PatchError(ValueError):
 
 def _protected(rel: Path) -> bool:
     parts = [p.lower() for p in rel.parts]
-    if ".git" in parts:
+    if any(part in {".git", ".aws", ".ssh", ".gnupg", ".azure"} for part in parts):
         return True
     name = parts[-1] if parts else ""
-    return name == ".env" or name.startswith(".env.")
+    return (name == ".env" or name.startswith(".env.")
+            or name in {"credentials.json", "token.json", ".npmrc", ".pypirc", ".netrc",
+                        "id_rsa", "id_ed25519"}
+            or rel.suffix.lower() in {".pem", ".p12", ".pfx", ".key"})
 
 
 class CodeAssist:
-    def __init__(self, root, *, settings=None, gate=None, transport=None, llm_provider: str = "openai", model: str = ""):
+    def __init__(self, root, *, settings=None, gate=None, transport=None, llm_provider: str = "openai", model: str = "",
+                 state_dir=None):
         root = Path(root)
         if not root.is_dir():
             raise WorkspaceError(f"Workspace root {root} is not a directory")
@@ -62,6 +107,37 @@ class CodeAssist:
         self.llm_provider = llm_provider
         self.model = model
         self._undo_stack: list[dict[str, bytes | None]] = []
+        self._undo_path = _undo_file(self.root, state_dir or getattr(settings, "data_dir", None))
+        self._load_undo()
+
+    # ---- persistent undo stack ---------------------------------------------
+    def _load_undo(self) -> None:
+        if not self._undo_path:
+            return
+        for entry in read_json(self._undo_path, []) or []:
+            try:
+                self._undo_stack.append({name: (None if data is None else base64.b64decode(data))
+                                         for name, data in entry.items()})
+            except (TypeError, ValueError, AttributeError):
+                continue
+
+    def _save_undo(self) -> None:
+        # cap by count and total size (oldest dropped first)
+        del self._undo_stack[:-UNDO_MAX_ENTRIES]
+        while self._undo_stack and sum(len(d or b"") for e in self._undo_stack for d in e.values()) > UNDO_MAX_BYTES:
+            self._undo_stack.pop(0)
+        if not self._undo_path:
+            return
+        data = [{name: (None if d is None else base64.b64encode(d).decode("ascii")) for name, d in e.items()}
+                for e in self._undo_stack]
+        try:
+            atomic_write_json(self._undo_path, data)
+        except OSError:
+            pass
+
+    def push_undo(self, backup: dict) -> None:
+        self._undo_stack.append(backup)
+        self._save_undo()
 
     # ---- paths -------------------------------------------------------------
     def resolve(self, path: str, *, for_write: bool = False) -> Path:
@@ -75,8 +151,8 @@ class CodeAssist:
             rel = full.relative_to(self.root)
         except ValueError:
             raise WorkspaceError(f"Path escapes the workspace: {path}") from None
-        if for_write and (_protected(rel) or _protected(candidate)):
-            raise WorkspaceError(f"Writes to {rel.as_posix()} are blocked (.git/.env)")
+        if _protected(rel) or _protected(candidate):
+            raise WorkspaceError(f"Secret or protected path is unavailable: {rel.as_posix()}")
         return full
 
     def _rel(self, full: Path) -> str:
@@ -87,6 +163,8 @@ class CodeAssist:
         for path in sorted(self.root.rglob("*")):
             rel = path.relative_to(self.root)
             if any(part in SKIP_DIRS for part in rel.parts):
+                continue
+            if _protected(rel):
                 continue
             if not path.is_file():
                 continue
@@ -196,13 +274,14 @@ class CodeAssist:
             else:
                 full.parent.mkdir(parents=True, exist_ok=True)
                 full.write_bytes(data)
-        self._undo_stack.append(backup)
+        self.push_undo(backup)
         return {"applied": True, "files": sorted(self._rel(p) for p in planned), "undo_available": True}
 
     def undo(self) -> dict:
         if not self._undo_stack:
             raise PatchError("Nothing to undo")
         backup = self._undo_stack.pop()
+        self._save_undo()
         restored = []
         for name, data in backup.items():
             full = Path(name)
@@ -358,6 +437,12 @@ def register_workspace(root, **kwargs) -> CodeAssist:
 
 def _ws() -> CodeAssist:
     if "current" not in _WORKSPACE:
+        try:  # after a restart, fall back to the persisted code workspace
+            from tmi import code_workspace
+            _WORKSPACE["current"] = code_workspace.current().assist
+            return _WORKSPACE["current"]
+        except Exception:  # noqa: BLE001
+            pass
         raise WorkspaceError("No workspace registered. Call register_workspace first.")
     return _WORKSPACE["current"]
 

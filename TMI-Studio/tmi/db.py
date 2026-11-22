@@ -857,8 +857,8 @@ class Database:
         mock: bool,
         approval_id: str,
         note: str,
-    ) -> None:
-        self._execute(
+    ) -> int:
+        result = self._execute(
             """INSERT INTO ledger
                (ts, episode_id, provider, operation, estimated_usd, actual_usd, mock, approval_id, note)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -875,6 +875,15 @@ class Database:
             ),
             commit=True,
         )
+        return int(result.lastrowid)
+
+    def update_ledger_entry(self, ledger_id: int, *, actual_usd: float | None, note: str) -> None:
+        """Finalize one pre-call reservation; an unknown charge stays NULL."""
+        result = self._execute(
+            "UPDATE ledger SET actual_usd = ?, note = ? WHERE id = ? AND actual_usd IS NULL",
+            (actual_usd, note, ledger_id), commit=True)
+        if result.rowcount != 1:
+            raise ValueError("Metered ledger reservation is missing or already finalized")
 
     def ledger(self, episode_id: str | None = None) -> list[dict]:
         if episode_id:

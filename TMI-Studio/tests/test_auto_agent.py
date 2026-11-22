@@ -56,6 +56,8 @@ def make(tmp_path):
                              environ=env, transport=fake)
         made.append(studio)
         agent = studio.db.get_agent(studio.active_agent()["id"])
+        agent = studio.db.update_agent(agent["id"], {"enabled_tools":
+            agent["enabled_tools"] + ",terminal,code,browser,mcp"})
         row = studio.gate.request_spend(provider="openai", operation="chat", amount_usd=0.5)
         studio.gate.grant(row["id"])
         conv = studio.db.active_conversation_id(agent["id"])
@@ -132,6 +134,8 @@ def test_missing_key_relays_capability_message(make):
 
 
 def test_multi_tool_sequence_truncation_and_secret_redaction(make, tmp_path):
+    from tmi import code_workspace
+
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "big.py").write_text("x = 1\n" * 2000 + f"KEY = '{KEY}'\n", encoding="utf-8")
@@ -141,6 +145,7 @@ def test_multi_tool_sequence_truncation_and_secret_redaction(make, tmp_path):
         _call("code_read", {"path": "secret.py"}, "b"),
         _call("code_read", {"path": "big.py"}, "c"),
         _say("Read both files.")])
+    code_workspace.open_workspace(proj, studio.settings)
     run = auto_agent.start_run(studio, agent, conv, f"read my files, my key is {KEY}", chat)
     v = auto_agent.advance(studio, run["id"])
     assert v["status"] == "done" and [s["name"] for s in v["steps"]] == ["code_workspace", "code_read", "code_read"]
@@ -151,6 +156,8 @@ def test_multi_tool_sequence_truncation_and_secret_redaction(make, tmp_path):
 
 
 def test_patch_needs_owner_confirmation(make, tmp_path):
+    from tmi import code_workspace
+
     proj = tmp_path / "p2"
     proj.mkdir()
     (proj / "a.py").write_text("x = 1\n", encoding="utf-8")
@@ -159,6 +166,7 @@ def test_patch_needs_owner_confirmation(make, tmp_path):
         _call("code_workspace", {"root": str(proj)}, "a"),
         _call("code_apply_patch", {"diff": diff, "approved": True}, "b"),
         _say("Patched.")])
+    code_workspace.open_workspace(proj, studio.settings)
     run = auto_agent.start_run(studio, agent, conv, "fix a.py", chat)
     v = auto_agent.advance(studio, run["id"])
     assert v["status"] == "done"  # bad args (approved) rejected; nothing applied
@@ -167,6 +175,7 @@ def test_patch_needs_owner_confirmation(make, tmp_path):
     studio2, fake2, agent2, conv2, chat2 = make([
         _call("code_workspace", {"root": str(proj)}, "a"),
         _call("code_apply_patch", {"diff": diff}, "b"), _say("Patched.")])
+    code_workspace.open_workspace(proj, studio2.settings)
     run = auto_agent.start_run(studio2, agent2, conv2, "fix a.py", chat2)
     v = auto_agent.advance(studio2, run["id"])
     assert v["status"] == "awaiting_approval" and v["pending"]["kind"] == "confirm"
@@ -182,6 +191,7 @@ def test_web_endpoints_gate_then_run(make):
 
     studio, fake, agent, conv, _ = make([_call("generate_image", {"prompt": "x"}), _say("ok")])
     with TestClient(create_app(studio)) as c:
+        assert c.get("/").status_code == 200  # establish the app's local session cookie
         r = c.post(f"/api/conversations/{conv}/auto", json={"text": "make an image"}).json()
         assert r["status"] == "approval_required"
         assert c.post(f"/api/approvals/{r['approval']['id']}/approve").status_code == 200

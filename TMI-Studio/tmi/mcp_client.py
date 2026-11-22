@@ -56,7 +56,13 @@ class StdioSession:
     def __init__(self, command: str, args: list[str], env: dict[str, str], log_path: Path | None,
                  secrets: list[str], cwd: str | None = None):
         exe = shutil.which(command) or command
-        full_env = {**os.environ, **env}
+        # A connector receives only runtime variables plus the secrets the owner
+        # explicitly mapped to it. Provider keys from the parent process are
+        # never inherited implicitly by an arbitrary MCP subprocess.
+        runtime_keys = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+                        "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL")
+        full_env = {key: value for key in runtime_keys if (value := os.environ.get(key)) is not None}
+        full_env.update(env)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self.proc = subprocess.Popen([exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

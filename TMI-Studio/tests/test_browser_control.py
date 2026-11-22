@@ -34,7 +34,15 @@ def test_blocked_urls(url):
 def test_allowed_urls():
     assert bc.check_url("https://instagram.com") == "https://instagram.com"
     assert bc.check_url("instagram.com/accounts/login") == "https://instagram.com/accounts/login"
-    assert bc.check_url("http://127.0.0.1:8000/a").startswith("http://127.0.0.1")
+    assert bc.check_url("http://127.0.0.1:8000/a", allow_loopback=True).startswith("http://127.0.0.1")
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8000/a", "http://localhost/a",
+                                 "http://169.254.169.254/latest/meta-data/", "http://10.0.0.1/",
+                                 "http://192.168.1.1/", "http://[::1]/", "http://host.local/"])
+def test_private_browser_destinations_blocked_by_default(url):
+    with pytest.raises(bc.BrowserError):
+        bc.check_url(url)
 
 
 def test_handoff_submit(caplog):
@@ -78,6 +86,57 @@ def test_open_tool_blocks_file_url_without_browser():
     assert out["ok"] is False and "Blocked" in out["error"]
 
 
+def test_queued_browser_action_is_cancelled_on_timeout():
+    worker = bc._Worker()
+    started, release = threading.Event(), threading.Event()
+    executed = []
+
+    def blocker():
+        started.set()
+        release.wait(2)
+
+    thread = threading.Thread(target=lambda: worker.call(blocker, timeout=3), daemon=True)
+    thread.start()
+    try:
+        assert started.wait(1)
+        with pytest.raises(bc.BrowserError, match="cancelled before execution"):
+            worker.call(lambda: executed.append(True), timeout=0.01)
+    finally:
+        release.set()
+        thread.join(2)
+        worker.stop()
+    assert executed == []
+    assert not worker.uncertain.is_set()
+
+
+def test_running_browser_timeout_reports_unknown_outcome():
+    worker = bc._Worker()
+    started, release = threading.Event(), threading.Event()
+    errors = []
+
+    def action():
+        started.set()
+        release.wait(1)
+
+    def invoke():
+        try:
+            worker.call(action, timeout=0.1)
+        except bc.BrowserError as exc:
+            errors.append(str(exc))
+
+    thread = threading.Thread(target=invoke, daemon=True)
+    try:
+        thread.start()
+        assert started.wait(1)
+        thread.join(1)
+        assert errors and "outcome unknown" in errors[0]
+        assert worker.uncertain.is_set()
+    finally:
+        release.set()
+        thread.join(1)
+        worker.stop()
+
+
 # ---- browser tests ------------------------------------------------------------------
 def _chromium_ok():
     try:
@@ -114,7 +173,8 @@ def server():
 @pytest.fixture()
 def session(tmp_path):
     s = bc.BrowserSession(profile_dir=tmp_path / "profile", headless=True,
-                          screenshot_dir=tmp_path / "shots", handoff=bc.HandoffQueue())
+                          screenshot_dir=tmp_path / "shots", handoff=bc.HandoffQueue(),
+                          allow_loopback=True)
     yield s
     s.shutdown()
 

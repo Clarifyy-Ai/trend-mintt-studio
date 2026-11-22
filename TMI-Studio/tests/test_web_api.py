@@ -15,6 +15,7 @@ def client(tmp_path, monkeypatch):
     studio = Studio.open(project=tmp_path, data_path=data, use_process_env=False, start_workers=True)
     app = server.create_app(studio)
     with TestClient(app) as c:
+        c.get("/")  # Establish the local desktop session cookie.
         c.studio = studio
         yield c
     studio.close()
@@ -25,6 +26,17 @@ def test_index_and_health(client):
     assert client.get("/static/app.js").status_code == 200
     body = client.get("/api/health").json()
     assert body["ok"] and body["mode"] == "mock"
+
+
+def test_local_session_rejects_untrusted_requests(client):
+    with TestClient(client.app) as fresh:
+        assert fresh.get("/api/settings").status_code == 403
+        assert fresh.post("/api/settings", json={"settings": {}}).status_code == 403
+        assert fresh.get("/", headers={"Host": "evil.example"}).status_code == 403
+        assert fresh.get("/").status_code == 200
+        assert fresh.get("/api/settings", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert fresh.get("/api/settings", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        assert fresh.get("/api/settings").status_code == 200
 
 
 def test_conversation_crud(client):
@@ -86,6 +98,11 @@ def test_media_restricted_to_data_dir(client, tmp_path):
     assert client.get("/media/../outside.png").status_code == 404
     assert client.get("/media/%2e%2e/outside.png").status_code == 404
     assert client.get("/media/studio.db").status_code == 404
+    private = data / "terminal" / "audit.json"
+    private.parent.mkdir(parents=True)
+    private.write_text('{"private":true}', encoding="utf-8")
+    assert client.get("/media/terminal/audit.json").status_code == 404
+    assert client.get("/media/episodes/ep1/episode.json").status_code == 404
     assert client.get("/api/projects").json()["projects"][0]["id"] == "ep1"
 
 
@@ -171,6 +188,7 @@ def test_browser_mode_task_queues_job_in_live_mode(tmp_path, monkeypatch):
     app = server.create_app(studio)
     try:
         with TestClient(app) as c:
+            c.get("/")
             r = c.post("/api/modes/browser", json={"prompt": "search youtube for telugu documentaries and list the top 5"})
             body = r.json()
             assert body["status"] == "approval_required" and calls == []

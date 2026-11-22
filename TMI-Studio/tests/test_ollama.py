@@ -242,7 +242,8 @@ def test_browser_agent_runs_with_ollama_without_approval(tmp_path, monkeypatch):
     monkeypatch.setenv("TMI_BROWSER_HEADLESS", "1")
     s = _studio(tmp_path)
     session = bc.BrowserSession(profile_dir=s.settings.data_dir / "profile", headless=True,
-                                screenshot_dir=s.settings.data_dir / "media" / "screenshots", handoff=bc.HandoffQueue())
+                                screenshot_dir=s.settings.data_dir / "media" / "screenshots", handoff=bc.HandoffQueue(),
+                                allow_loopback=True)
 
     def ref(user, label):
         for line in user.splitlines():

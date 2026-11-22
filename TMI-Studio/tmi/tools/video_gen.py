@@ -11,6 +11,8 @@ authoring time and are not verified live by the tests.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -20,7 +22,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from tmi.errors import ProviderError, RenderError
+from tmi.errors import MissingCredential, ProviderError, RenderError
 from tmi.http_client import decode_json, urllib_transport
 from tmi.tools.image_gen import (
     ctx_parts, estimate, fail_on_http_error, media_dir, mime_for, new_stem, require_key, require_live,
@@ -55,8 +57,38 @@ def _runway_headers(settings) -> dict:
             "X-Runway-Version": RUNWAY_VERSION}
 
 
+def _kling_base() -> str:
+    return (os.environ.get("TMI_KLING_BASE_URL") or KLING_BASE).strip().rstrip("/") or KLING_BASE
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def kling_jwt(access_key: str, secret_key: str, now: float | None = None, ttl_s: int = 1800) -> str:
+    """HS256 JWT per Kling docs: {iss: access_key, exp: now+1800, nbf: now-5}, signed with the secret key."""
+    now = int(time.time() if now is None else now)
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(json.dumps({"iss": access_key, "exp": now + ttl_s, "nbf": now - 5},
+                                 separators=(",", ":")).encode())
+    signing_input = f"{header}.{payload}".encode("ascii")
+    signature = _b64url(hmac.new(secret_key.encode(), signing_input, hashlib.sha256).digest())
+    return f"{header}.{payload}.{signature}"
+
+
+def _kling_require(settings) -> None:
+    if settings.key("KLING_ACCESS_KEY") and settings.key("KLING_SECRET_KEY"):
+        return
+    if settings.key("KLING_API_KEY"):
+        return
+    raise MissingCredential("KLING_ACCESS_KEY and KLING_SECRET_KEY (or legacy KLING_API_KEY) are empty. "
+                            "No request was sent.")
+
+
 def _kling_headers(settings) -> dict:
-    return {"Authorization": "Bearer " + settings.key("KLING_API_KEY"), "Content-Type": "application/json"}
+    access, secret = settings.key("KLING_ACCESS_KEY"), settings.key("KLING_SECRET_KEY")
+    token = kling_jwt(access, secret) if access and secret else settings.key("KLING_API_KEY")
+    return {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
 
 
 def _data_uri(path: Path) -> str:
@@ -76,15 +108,17 @@ def _create_request(settings, provider: str, mode: str, prompt: str, image: Path
             body["promptText"] = prompt
         return f"{RUNWAY_BASE}/image_to_video", body, model
     if provider == "kling":
-        require_key(settings, "KLING_API_KEY")
+        _kling_require(settings)
         model = setting_value(settings, "kling_video", "TMI_KLING_MODEL", KLING_MODEL_DEFAULT)
         aspect = {"1280:720": "16:9", "720:1280": "9:16"}.get(ratio, ratio)
         body = {"model_name": model, "prompt": prompt, "duration": str(duration), "aspect_ratio": aspect}
         if mode == "text":
-            return KLING_BASE + KLING_T2V_PATH, body, model
+            return _kling_base() + KLING_T2V_PATH, body, model
         body["image"] = base64.b64encode(image.read_bytes()).decode()
         body.pop("aspect_ratio")
-        return KLING_BASE + KLING_I2V_PATH, body, model
+        if not prompt:
+            body.pop("prompt")
+        return _kling_base() + KLING_I2V_PATH, body, model
     raise ValueError("provider must be 'runway' or 'kling'")
 
 
@@ -98,7 +132,7 @@ def _task_id(provider: str, data: dict) -> str | None:
 def _status_url(provider: str, mode: str, task_id: str) -> str:
     if provider == "runway":
         return f"{RUNWAY_BASE}/tasks/{task_id}"
-    return KLING_BASE + (KLING_T2V_PATH if mode == "text" else KLING_I2V_PATH) + f"/{task_id}"
+    return _kling_base() + (KLING_T2V_PATH if mode == "text" else KLING_I2V_PATH) + f"/{task_id}"
 
 
 def _parse_status(provider: str, data: dict) -> tuple[str, str | None, str]:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tmi-studio"
-version = "0.4.14"
+version = "0.5.0"
 description = "Trend Mintt Studio — local Telugu documentary desk"
 requires-python = ">=3.11"
 dependencies = ["Pillow>=10.0.0", "fastapi>=0.110", "uvicorn>=0.29", "pywebview>=5.0", "python-multipart>=0.0.9"]

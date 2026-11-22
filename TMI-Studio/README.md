@@ -35,6 +35,41 @@ Linux, from this folder:
 
 `run_tmi.bat` and `run_tmi.sh` open the desktop window.
 
+## Web app (0.5.0)
+
+Start the web UI (opens a desktop window; the server listens on 127.0.0.1 only):
+
+```bat
+run_tmi.bat web
+python -m tmi web
+```
+
+Or run `TMI Studio.exe` from the built `dist-web\TMI Studio\` folder. To build it:
+
+```powershell
+.venv\Scripts\python.exe -m pip install --use-feature=truststore pyinstaller
+.venv\Scripts\python.exe -m PyInstaller "TMI Studio.spec" --noconfirm --distpath dist-web --workpath build-web
+```
+
+Then copy the `assets`, `brand`, `config`, `docs` and `tools` (FFmpeg) folders next to the new `TMI Studio.exe`.
+
+Browser features need Chromium for Playwright:
+
+```powershell
+python -m playwright install chromium
+```
+
+If pip fails with SSL/certificate errors behind a corporate proxy or antivirus,
+add `--use-feature=truststore` to the `pip install` command.
+
+Free local AI with Ollama (used as a fallback when no paid key is set or a call fails):
+
+```powershell
+winget install --id Ollama.Ollama --exact --source winget
+ollama pull qwen2.5:7b
+```
+
+See `docs/USER_GUIDE.en.md` for each mode and the "Not yet verified" list.
 ## Commands
 
 ```bash

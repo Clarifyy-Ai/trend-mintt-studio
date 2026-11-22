@@ -65,3 +65,20 @@ The clients in `tmi/providers.py` build the documented request and return the pr
 ## What was not available
 
 `reference/INPUTS_NOT_MOUNTED.md` lists the spec, the Episode 001 scripts, and the logo files. They were not on the build machine. This tree is the one above, not a copy of an unread spec. The render code is new. It is not a port of those scripts.
+
+## Web layer (0.5.0)
+
+```mermaid
+flowchart LR
+  EXE["TMI Studio.exe / desktop_web.py"] --> WA[tmi/webapp.py: uvicorn on 127.0.0.1 + pywebview]
+  CLI["python -m tmi web"] --> WA
+  WA --> S[tmi/web/server.py FastAPI /api/*]
+  UI[tmi/web/static: index.html, app.js, code.js] --> S
+  S --> AA[auto_agent.py] --> ST[streaming.py]
+  S --> CW[code_workspace.py]
+  S --> MCP[mcp_client.py]
+  AA --> T[tools/: image_gen, video_gen, web_research, code_assist, terminal, browser_control, browser_agent, capabilities]
+  AA --> P[providers.py: OpenAI/Gemini, Ollama fallback]
+  T --> G[gate.py: mode, approvals, budget]
+  G --> DB[(db.py SQLite)]
+```

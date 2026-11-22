@@ -7,13 +7,15 @@ JobRunner, config and integrations. Never returns or logs API key values.
 from __future__ import annotations
 
 import importlib
+import hmac
 import mimetypes
+import secrets
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Callable
 
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -22,6 +24,8 @@ from tmi.redact import mask, redact
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}
+MEDIA_ROOTS = {"episodes", "video_projects", "chat_files", "input_center", "universal_outputs", "media"}
+SESSION_COOKIE = "tmi_local_session"
 SETTING_FIELDS = {"TMI_PROVIDER_MODE", "TMI_BUDGET_INR", "TMI_ALLOW_LIVE_RUN",
                   "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL"}
 
@@ -35,6 +39,15 @@ def register_tool(name: str, func: Callable) -> None:
 
 
 TOOL_SPECS: dict[str, dict] = {}
+
+
+def _allowed_media(root: Path, path: Path) -> bool:
+    """Expose only media files from known project/output folders."""
+    try:
+        parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    return bool(parts and parts[0] in MEDIA_ROOTS and path.suffix.lower() in MEDIA_EXT)
 
 
 def _adapt_handler(handler: Callable) -> Callable:
@@ -132,12 +145,43 @@ def create_app(studio=None) -> FastAPI:
     load_tools()
     _setup_tool_modules(studio)
     try:
+        from tmi import auto_agent
+        auto_agent.load_runs(studio)
+    except Exception:
+        pass
+    try:
         from tmi.tools import browser_agent
         browser_agent.register_job(studio)
     except Exception:
         pass
     app = FastAPI(title="Trend Mintt Studio", docs_url=None, redoc_url=None)
     app.state.studio = studio
+    app.state.local_session = secrets.token_urlsafe(32)
+
+    @app.middleware("http")
+    async def local_session_guard(request: Request, call_next):
+        """Keep a webpage on another origin from driving this local desktop API."""
+        host = request.headers.get("host", "").lower()
+        name = host.split(":", 1)[0]
+        test_client = name == "testserver" and request.client and request.client.host == "testclient"
+        if name not in {"127.0.0.1", "localhost"} and not test_client:
+            return JSONResponse({"detail": "Local host required"}, status_code=403)
+        if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+            return JSONResponse({"detail": "Cross-site requests are blocked"}, status_code=403)
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/").lower() != f"http://{host}":
+            return JSONResponse({"detail": "Origin mismatch"}, status_code=403)
+        path = request.url.path
+        if path != "/" and path != "/api/health" and not path.startswith("/static/"):
+            supplied = request.cookies.get(SESSION_COOKIE, "")
+            if not supplied or not hmac.compare_digest(supplied, app.state.local_session):
+                return JSONResponse({"detail": "Open the TMI Studio window to start a local session"},
+                                    status_code=403)
+        response = await call_next(request)
+        if path == "/" and request.method == "GET":
+            response.set_cookie(SESSION_COOKIE, app.state.local_session,
+                                httponly=True, samesite="strict", path="/")
+        return response
 
     def agent_or_active(agent_id: str | None) -> dict:
         if agent_id:
@@ -564,22 +608,54 @@ def create_app(studio=None) -> FastAPI:
 
     @app.post("/api/code/terminal/{cmd_id}/run")
     def code_term_run(cmd_id: str):
-        import threading
+        from tmi import terminal_stream
         mgr = term.get_manager(studio)
         try:
             rec = mgr.approve(cmd_id)
+            terminal_stream.start(mgr, cmd_id)
         except (KeyError, ValueError, PermissionError) as exc:
             raise HTTPException(400, str(exc).strip("'\""))
-        threading.Thread(target=lambda: _safe_run(mgr, cmd_id), daemon=True).start()
-        return {"command": mgr._public(rec), "status": "started"}
+        return {"command": mgr._public(rec), "status": "started", "stream": f"/api/code/terminal/{cmd_id}/stream"}
 
-    def _safe_run(mgr, cmd_id):
-        try:
-            mgr.run(cmd_id)
-        except Exception as exc:  # noqa: BLE001
-            rec = mgr.records.get(cmd_id)
-            if rec is not None:
-                rec.update(status="done", exit_code=None, stderr=str(exc))
+    @app.get("/api/code/terminal/{cmd_id}/stream")
+    def code_term_stream(cmd_id: str):
+        import json as _json
+        from fastapi.responses import StreamingResponse
+        from tmi import terminal_stream
+        mgr = term.get_manager(studio)
+        rec = mgr.records.get(cmd_id)
+        if rec is None:
+            raise HTTPException(404, "Unknown command")
+        run = terminal_stream.get(cmd_id)
+        if run is None:
+            if rec["status"] in ("blocked", "pending", "approved", "denied"):
+                raise HTTPException(409, f"Command is '{rec['status']}'; it must be approved and started before streaming.")
+        def sse(event, data):
+            return f"event: {event}\ndata: {_json.dumps(data, ensure_ascii=False)}\n\n"
+        def gen():
+            if run is None:  # ran outside the stream runner (e.g. agent): replay the stored result
+                for stream in ("stdout", "stderr"):
+                    for line in (rec.get(stream) or "").splitlines():
+                        yield sse("line", {"stream": stream, "text": terminal_stream.strip_ansi(line)})
+                yield sse("exit", {"code": rec.get("exit_code"), "status": rec.get("status")})
+                return
+            for ev in run.iter_events():
+                if ev is None:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield sse(ev["type"], {k: v for k, v in ev.items() if k != "type"})
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/code/terminal/{cmd_id}/stop")
+    def code_term_stop(cmd_id: str):
+        from tmi import terminal_stream
+        mgr = term.get_manager(studio)
+        if cmd_id not in mgr.records:
+            raise HTTPException(404, "Unknown command")
+        run = terminal_stream.get(cmd_id)
+        stopped = bool(run and run.stop())
+        return {"stopped": stopped, "command": mgr._public(mgr.records[cmd_id])}
 
     @app.post("/api/code/terminal/{cmd_id}/deny")
     def code_term_deny(cmd_id: str):
@@ -774,7 +850,7 @@ def create_app(studio=None) -> FastAPI:
         root = studio.settings.data_dir.resolve()
         found = []
         for path in root.rglob("*"):
-            if path.suffix.lower() in MEDIA_EXT and path.is_file():
+            if path.is_file() and _allowed_media(root, path):
                 found.append(path)
         found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         out = []
@@ -791,7 +867,7 @@ def create_app(studio=None) -> FastAPI:
         target = (root / rel_path).resolve()
         if not target.is_relative_to(root) or not target.is_file():
             raise HTTPException(404, "Not found")
-        if target.name in {"studio.db", ".env"} or target.suffix.lower() in {".db", ".env", ".log"}:
+        if not _allowed_media(root, target):
             raise HTTPException(404, "Not found")
         return FileResponse(target)
 

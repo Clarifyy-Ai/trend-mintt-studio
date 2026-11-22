@@ -14,6 +14,7 @@ class Gate:
         self.settings = settings
         self.db = db
         self._lock = threading.Lock()
+        self._metered_owners: dict[str, str] = {}
 
     def record_mock(self, *, episode_id: str, provider: str, operation: str, note: str) -> None:
         self.db.add_ledger(
@@ -87,7 +88,7 @@ class Gate:
         return result
 
     def run_metered(self, *, provider: str, operation: str, estimate_usd: float, approval_id: str,
-                    used_usd: float, call):
+                    used_usd: float, run_id: str, call):
         """One call charged against a granted approval's cap without consuming it.
 
         Used by the multi-step chat agent: one owner-approved cap covers several
@@ -95,28 +96,47 @@ class Gate:
         """
         if self.settings.provider_mode != "live":
             raise ProviderModeError(f"Refusing {provider}.{operation}: provider mode is not live. No request was sent.")
+        if not run_id or not approval_id or estimate_usd <= 0:
+            raise ApprovalRequired(f"Refusing {provider}.{operation}: invalid run or approval. No request was sent.")
         with self._lock:
             approval = self.db.get_approval(approval_id) if approval_id else None
             if (not approval or approval["status"] != "granted" or approval["kind"] != "spend"
-                    or approval["provider"] not in ("", provider)):
+                    or approval["provider"] not in ("", provider)
+                    or approval["operation"] != operation):
                 raise ApprovalRequired(f"Refusing {provider}.{operation}: no granted approval. No request was sent.")
-            if used_usd + estimate_usd - float(approval["amount_usd"] or 0) > 1e-9:
+            recorded = [item for item in self.db.ledger() if item["approval_id"] == approval_id and not item["mock"]]
+            prior_owner = self._metered_owners.get(approval_id)
+            if prior_owner and prior_owner != run_id:
+                raise ApprovalRequired(f"Refusing {provider}.{operation}: approval belongs to another run. No request was sent.")
+            if any(f"run:{run_id}" not in (item.get("note") or "") for item in recorded):
+                raise ApprovalRequired(f"Refusing {provider}.{operation}: approval was already used by another run. No request was sent.")
+            charged = sum(float(item["actual_usd"] if item["actual_usd"] is not None else item["estimated_usd"] or 0)
+                          for item in recorded)
+            if charged + estimate_usd - float(approval["amount_usd"] or 0) > 1e-9:
                 raise BudgetExceeded(f"Refusing {provider}.{operation}: the approved cap is used up. No request was sent.")
             if self.db.spent_usd() + estimate_usd - self.settings.budget_usd > 1e-9:
                 raise BudgetExceeded(f"Refusing {provider}.{operation}: budget exceeded. No request was sent.")
+            self._metered_owners[approval_id] = run_id
+            reservation_id = self.db.add_ledger(
+                episode_id="", provider=provider, operation=operation,
+                estimated_usd=estimate_usd, actual_usd=None, mock=False,
+                approval_id=approval_id, note=f"run:{run_id}; call reserved before transport; vendor charge unknown")
         try:
             result = call()
         except Exception:
-            self.db.add_ledger(episode_id="", provider=provider, operation=operation, estimated_usd=estimate_usd,
-                               actual_usd=None, mock=False, approval_id=approval_id,
-                               note="Call raised after the gate opened. Vendor charge is unknown.")
+            with self._lock:
+                self.db.update_ledger_entry(
+                    reservation_id, actual_usd=None,
+                    note=f"run:{run_id}; call raised after gate opened; vendor charge unknown")
+                self.db.set_approval_status(approval_id, "consumed")
             raise
         actual = estimate_usd
         if isinstance(result, dict) and result.get("actual_usd") is not None:
             actual = float(result["actual_usd"])
-        self.db.add_ledger(episode_id="", provider=provider, operation=operation, estimated_usd=estimate_usd,
-                           actual_usd=actual, mock=False, approval_id=approval_id,
-                           note="One model turn of a multi-step chat, within the approved cap.")
+        with self._lock:
+            self.db.update_ledger_entry(
+                reservation_id, actual_usd=actual,
+                note=f"run:{run_id}; model turn within approved cap")
         return result
 
     def run_paid(self, *, provider: str, operation: str, estimate_usd: float, approval_id: str, episode_id: str, call):

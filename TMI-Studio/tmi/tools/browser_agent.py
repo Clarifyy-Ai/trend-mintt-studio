@@ -185,6 +185,11 @@ def is_composer(el: dict | None) -> bool:
     return bool(COMPOSER_RE.search(" ".join(str(el.get(k, "")) for k in ("label", "placeholder", "name", "id"))))
 
 
+def is_affirmative(value: Any) -> bool:
+    """A blank or ambiguous handoff answer never authorizes an external action."""
+    return str(value or "").strip().lower() in ("yes", "y", "allow", "approve", "confirmed", "true", "1")
+
+
 def compact_snapshot(snap: dict, secrets: list[str]) -> str:
     lines = [f"URL: {_clean(snap.get('url'), secrets, 300)}", f"Title: {_clean(snap.get('title'), secrets, 200)}",
              f"Tabs open: {snap.get('tabs', 1)}", "Elements:"]
@@ -334,7 +339,7 @@ def run_task(studio, goal: str, approval_id: str, *, max_steps: int = DEFAULT_MA
         r = session.request_user_input("confirm", f"Allow the browser agent to: {what}?", timeout=confirm_timeout)
         if r.get("status") != "submitted":
             return False
-        return str(r.get("value", "")).strip().lower() not in ("no", "n", "deny", "denied", "cancel", "false", "0")
+        return is_affirmative(r.get("value"))
 
     def element(ref: Any) -> dict | None:
         return next((e for e in last_snap.get("elements") or [] if e.get("ref") == ref), None)

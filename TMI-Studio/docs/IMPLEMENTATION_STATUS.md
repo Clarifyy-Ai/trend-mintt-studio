@@ -1,5 +1,15 @@
 # TMI Studio reconciliation status — 2026-11-22
 
+## v0.5.0 web app pass — 2026-11-22
+
+- Implemented: FastAPI web server (127.0.0.1) with static UI; pywebview desktop
+  exe (`TMI Studio.spec`); Auto chat agent with streaming, cancel and approval
+  resolve; image/video/research tools; code workspace with edit review, undo and
+  approval-gated terminal; Playwright browser control and agent with user
+  hand-off for secrets and CAPTCHAs; MCP connectors; Ollama fallback; jobs,
+  approvals, settings and media endpoints.
+- Tested with mocks/fakes only. Not verified: real paid provider calls, Kling
+  auth, real MCP servers (need Node/Docker), Instagram automation (ToS risk).
 ## v0.4.12 implementation pass — 2026-11-22
 
 - The existing Tkinter app now defaults to a dark Trend Mintt theme, with a

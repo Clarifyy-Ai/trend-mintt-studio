@@ -111,3 +111,46 @@ python -m tmi youtube-upload jagannath-temple --privacy private --approval APPRO
 ```
 
 `public`, `unlisted`, a blank value, and any other spelling stop before any request. You still need a YouTube OAuth token. See `docs/API_SETUP.md`.
+
+## Web app modes (0.5.0)
+
+Start with `run_tmi.bat web`, `python -m tmi web`, or `TMI Studio.exe`.
+Everything runs on your PC; the server only listens on 127.0.0.1.
+
+- **Auto chat** — describe a goal; the agent plans and calls tools one step at
+  a time, showing progress live. Paid or risky steps pause for your approval.
+  Press Cancel to stop a run.
+- **Image** — generate or edit images with OpenAI or Gemini. Results appear in
+  the media list.
+- **Video** — text/image-to-video with Runway or Kling. Jobs run in the
+  background; check, cancel or retry them in Jobs.
+- **Research** — web search and page reading; results are sources to review,
+  not verified facts.
+- **Code workspace** — open a folder, browse and edit files. AI edits arrive as
+  proposals you accept or reject; Undo reverts a saved change.
+- **Terminal** — commands are proposed first, rated low/medium/high risk, and run
+  only after you approve. Dangerous commands (e.g. wiping disks) are always
+  blocked. Output is trimmed and secrets are redacted.
+- **Browser** — the agent drives a Chromium window (Playwright). It never types
+  passwords, OTP/2FA codes or card numbers: a pop-up asks you, and your input
+  goes straight into the field without being shown to the AI. If a CAPTCHA
+  appears, you solve it yourself in the window, then continue.
+- **Connectors / MCP** — add MCP servers (GitHub, Gmail, Drive, Calendar, or
+  your own) and test them. Most need Node.js (`npx`) or Docker installed.
+- **Settings** — switch **mock** (offline, free) or **live** (real paid API
+  calls); set the budget limit; add provider keys; set the Ollama URL/model.
+  When no paid key works, the local Ollama model is used as the fallback brain.
+
+### Safety and approvals
+
+Paid calls need live mode, a granted approval, and room in the budget. Terminal
+commands, file edits and risky browser actions need your click. Pending items
+are listed under Approvals.
+
+### Not yet verified
+
+- No real paid provider calls have been made in testing (mock/fakes only).
+- Kling authentication is untested against the real service.
+- Connectors need Node.js or Docker and the server's own credentials.
+- Automating Instagram (or similar sites) may break their Terms of Service;
+  use at your own risk.

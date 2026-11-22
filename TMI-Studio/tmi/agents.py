@@ -74,6 +74,7 @@ def seed_agents(db) -> None:
 
 
 TOOL_NAMES = frozenset({"status", "jobs", "estimate", "produce", "approve", "review", "resume", "create",
+                        "browser", "terminal", "code", "mcp",
                         "list_projects", "create_project", "inspect_project", "get_job_status",
                         "inspect_media", "estimate_production_cost", "edit_attached_video",
                         "advance_documentary"})

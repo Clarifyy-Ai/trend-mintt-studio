@@ -30,8 +30,132 @@ SYSTEM = ("You are Trend Mintt, a local AI studio assistant. Pick tools yourself
           "commands are only proposed for the owner to run. If a tool says something is missing, "
           "relay that one line. Never claim work is done unless a tool confirmed it. Be concise.")
 
-RUNS: dict[str, dict] = {}
+_TRANSIENT = ("code_workspace", "authorized_code_assist", "code_assist", "tokens", "cancel")
+_DIRS: set[str] = set()
+
+
+def _runs_dir(data_dir) -> Path:
+    return Path(data_dir) / "auto_runs"
+
+
+def _load_file(f: Path) -> dict | None:
+    from tmi.tools.code_assist import read_json
+
+    data = read_json(f, None)
+    if not isinstance(data, dict) or not data.get("id"):
+        return None
+    if data.get("status") == "running":
+        data["status"] = "interrupted"  # the loop died with the app; not resumable
+        data["notice"] = "Interrupted by an app restart."
+    data.update(tokens=[], cancel=False, restored=True)
+    if data.get("code_assist_on") and data.get("authorized_code_root"):
+        try:
+            from tmi.tools.code_assist import CodeAssist
+            data["code_assist"] = CodeAssist(data["authorized_code_root"], state_dir=data.get("data_dir"))
+        except Exception:  # noqa: BLE001
+            pass
+    if data.get("authorized_code_root"):
+        data["authorized_code_root"] = Path(data["authorized_code_root"])
+        data["authorized_code_assist"] = data.get("code_assist")
+    return data
+
+
+class _RunStore(dict):
+    """RUNS: in-memory runs, lazily reloaded from <data_dir>/auto_runs after a restart."""
+
+    def _dirs(self):
+        dirs = set(_DIRS)
+        try:
+            from tmi.paths import data_dir
+            dirs.add(str(data_dir()))
+        except Exception:  # noqa: BLE001
+            pass
+        return dirs
+
+    def _lazy(self, run_id):
+        if not isinstance(run_id, str) or not run_id.isalnum():
+            return None
+        for d in self._dirs():
+            run = _load_file(_runs_dir(d) / f"{run_id}.json")
+            if run is not None:
+                dict.__setitem__(self, run_id, run)
+                _LOCKS.setdefault(run_id, threading.Lock())
+                if run["status"] == "interrupted":
+                    _persist(run)
+                return run
+        return None
+
+    def get(self, run_id, default=None):
+        if dict.__contains__(self, run_id):
+            return dict.__getitem__(self, run_id)
+        run = self._lazy(run_id)
+        return default if run is None else run
+
+    def __getitem__(self, run_id):
+        run = self.get(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        return run
+
+    def __contains__(self, run_id):
+        return self.get(run_id) is not None
+
+    def load_all(self):
+        for d in self._dirs():
+            folder = _runs_dir(d)
+            if folder.is_dir():
+                for f in folder.glob("*.json"):
+                    if not dict.__contains__(self, f.stem):
+                        self._lazy(f.stem)
+
+    def items(self):
+        self.load_all()
+        return dict.items(self)
+
+
+RUNS: dict[str, dict] = _RunStore()
 _LOCKS: dict[str, threading.Lock] = {}
+
+
+def bind(studio) -> None:
+    """Remember a studio data dir so its saved runs can be found after a restart."""
+    try:
+        _DIRS.add(str(Path(studio.settings.data_dir)))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def load_runs(studio) -> list[str]:
+    """Load every saved run for this studio (running ones become 'interrupted')."""
+    bind(studio)
+    RUNS.load_all()
+    return list(dict.keys(RUNS))
+
+
+def _persist(run: dict, studio=None) -> None:
+    """Atomically save a redacted snapshot of the run under <data_dir>/auto_runs/<id>.json."""
+    from tmi.tools.code_assist import atomic_write_json
+
+    if studio is not None and not run.get("data_dir"):
+        run["data_dir"] = str(Path(studio.settings.data_dir))
+    base = run.get("data_dir")
+    if not base:
+        return
+    data = {k: v for k, v in run.items() if k not in _TRANSIENT}
+    data["code_assist_on"] = run.get("code_assist") is not None
+    if run.get("code_workspace") is not None:
+        data["code_root"] = str(run["code_workspace"].root)
+    if data.get("authorized_code_root") is not None:
+        data["authorized_code_root"] = str(data["authorized_code_root"])
+    if studio is not None:
+        data = _clean_obj(studio, data)
+    else:
+        from tmi.tools.terminal import redact_output
+        data = json.loads(redact_output(json.dumps(data, ensure_ascii=False, default=str)))
+    try:
+        atomic_write_json(_runs_dir(base) / f"{run['id']}.json", data)
+    except OSError:
+        pass
 
 
 class AutoTool:
@@ -189,29 +313,33 @@ def _t_browser_open(studio, run, args):
 
 
 def _t_workspace(studio, run, args):
-    from tmi.tools import code_assist
-
     root = str(args.get("root") or "").strip().strip('"')
-    code_assist.register_workspace(root, settings=studio.settings, gate=studio.gate, transport=studio.transport,
-                                   llm_provider="openai")
-    return {"workspace": str(Path(root).resolve())}
+    authorized = run.get("authorized_code_root")
+    if not authorized:
+        return {"error": "Open a code workspace in the editor before asking an agent to use it"}
+    if not root or Path(root).resolve() != authorized:
+        return {"error": "The requested folder is not the owner-selected code workspace"}
+    run["code_assist"] = run["authorized_code_assist"]
+    return {"workspace": str(authorized)}
 
 
-def _ws():
-    from tmi.tools import code_assist
-    return code_assist._ws()
+def _ws(run):
+    assist = run.get("code_assist")
+    if assist is None:
+        raise ValueError("Open the owner-selected code workspace first")
+    return assist
 
 
 def _t_code_list(studio, run, args):
-    return {"files": _ws().list_files(args.get("glob") or "**/*")}
+    return {"files": _ws(run).list_files(args.get("glob") or "**/*")}
 
 
 def _t_code_read(studio, run, args):
-    return _ws().read_file(str(args.get("path") or ""), args.get("start"), args.get("end"))
+    return _ws(run).read_file(str(args.get("path") or ""), args.get("start"), args.get("end"))
 
 
 def _t_code_search(studio, run, args):
-    return {"matches": _ws().search(str(args.get("regex") or ""), args.get("glob") or "**/*")}
+    return {"matches": _ws(run).search(str(args.get("regex") or ""), args.get("glob") or "**/*")}
 
 
 def _t_code_fix(studio, run, args):
@@ -219,9 +347,9 @@ def _t_code_fix(studio, run, args):
 
     issue = str(args.get("issue") or "").strip()
     files = [str(f) for f in (args.get("files") or [])][:8]
-    _ws()
+    _ws(run)
     if prov.use_ollama_directly(studio.settings, "openai"):
-        return _ws().propose_fix(issue, "", files)
+        return _ws(run).propose_fix(issue, "", files)
     return _spend_pause(studio, "openai", "code_propose_fix", 0.05, f"Propose a code fix: {issue[:80]}",
                         {"do": "code_fix", "issue": issue, "files": files})
 
@@ -230,7 +358,7 @@ def _t_code_apply(studio, run, args):
     diff = str(args.get("diff") or "")
     if not diff.strip():
         return {"error": "diff is required"}
-    _ws()
+    _ws(run)
     return {"__pause__": {"kind": "confirm", "title": "Apply this patch to the workspace?", "detail": diff,
                           "action": {"do": "apply_patch", "diff": diff}}}
 
@@ -269,6 +397,14 @@ HIGH_LEVEL = [
     AutoTool("check_capabilities", "Check if the app can do a request now (keys, installs).", {"request": _s()},
              ["request"], _t_capabilities),
 ]
+
+HIGH_LEVEL_PERMISSIONS = {
+    "generate_image": "produce", "generate_video": "produce", "web_research": "produce",
+    "run_terminal_command": "terminal", "browser_task": "browser", "browser_open": "browser",
+    "code_workspace": "code", "code_list": "code", "code_read": "code",
+    "code_search": "code", "code_propose_fix": "code", "code_apply_patch": "code",
+    "check_capabilities": "status",
+}
 
 
 def _mask_args(studio, args) -> str:
@@ -327,14 +463,16 @@ def mcp_tools(settings) -> list:
 def tools_for(agent: dict, run: dict | None = None, studio=None) -> list:
     from tmi import agent_runtime
 
+    grants = {item.strip() for item in str(agent.get("enabled_tools") or "").split(",") if item.strip()}
     if run is not None and run.get("mode") == "code":
         from tmi import code_workspace
-        return code_workspace.code_tools()
+        return code_workspace.code_tools() if "code" in grants else []
 
-    out = list(HIGH_LEVEL)
+    out = [tool for tool in HIGH_LEVEL
+           if tool.name in grants or HIGH_LEVEL_PERMISSIONS[tool.name] in grants]
     names = {t.name for t in out}
     out += [t for t in agent_runtime.available_tools(agent) if t.name not in names]
-    if studio is not None:
+    if studio is not None and "mcp" in grants:
         names = {t.name for t in out}
         out += [t for t in mcp_tools(studio.settings) if t.name not in names]
     return out
@@ -370,9 +508,9 @@ def _execute_action(studio, run, action: dict, approval_id: str) -> dict:
         return {"status": "queued", "job_id": job_id, "note": "Runs in the TM Browser; progress in Jobs.",
                 "__ui__": {"job_id": job_id}}
     if do == "code_fix":
-        return _ws().propose_fix(action["issue"], approval_id, action["files"])
+        return _ws(run).propose_fix(action["issue"], approval_id, action["files"])
     if do == "apply_patch":
-        return _ws().apply_patch(action["diff"], approved=True)
+        return _ws(run).apply_patch(action["diff"], approved=True)
     if do == "mcp_call":
         from tmi import mcp_client
         return mcp_client.call(studio.settings, action["connector"], action["tool"], action["arguments"])
@@ -432,13 +570,30 @@ def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str =
     transcript.append({"role": "user", "content": _clean(studio, text)})
     cloud = agent["provider"]
     local = chat_approval in ("", "ollama") or prov.use_ollama_directly(studio.settings, cloud)
+    authorized_code_root = None
+    authorized_code_assist = None
+    try:
+        from tmi import code_workspace
+
+        selected = code_workspace.current()
+        ws_dir = getattr(selected, "data_dir", None)
+        if ws_dir is not None and Path(ws_dir).resolve() == Path(studio.settings.data_dir).resolve():
+            authorized_code_root = selected.root
+            authorized_code_assist = selected.assist
+    except (ValueError, AttributeError):
+        pass
     run = {"id": uuid.uuid4().hex[:12], "agent_id": agent["id"], "conv_id": conv_id,
            "provider": "ollama" if local else cloud, "cloud": cloud, "chat_approval": "" if local else chat_approval,
            "used_usd": 0.0, "turns": 0, "transcript": transcript, "queue": [], "pending": None,
            "steps": [], "media": [], "status": "running", "final": "", "notice": "", "error": "",
-           "tokens": [], "stream_turn": 0, "cancel": False}
+           "tokens": [], "stream_turn": 0, "cancel": False,
+           "authorized_code_root": authorized_code_root,
+           "authorized_code_assist": authorized_code_assist}
+    run["data_dir"] = str(Path(studio.settings.data_dir))
+    bind(studio)
     RUNS[run["id"]] = run
     _LOCKS[run["id"]] = threading.Lock()
+    _persist(run, studio)
     return run
 
 
@@ -500,6 +655,7 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
     try:
         result = studio.gate.run_metered(provider=provider, operation="chat", estimate_usd=estimate,
                                          approval_id=run["chat_approval"], used_usd=run["used_usd"],
+                                         run_id=run["id"],
                                          call=lambda: call(provider))
     except Exception as exc:  # noqa: BLE001
         reason = prov.fallback_reason(exc)
@@ -538,6 +694,7 @@ def _feed(studio, run, call: dict, result: dict) -> None:
         step["ui"] = _clean_obj(studio, ui)
     if new_media:
         step["media"] = new_media
+    _persist(run, studio)
 
 
 def _clean_obj(studio, value):
@@ -591,6 +748,7 @@ def _run_call(studio, run, call: dict, tools: list) -> bool:
         run["pending"] = pause
         run["status"] = "awaiting_approval"
         run["steps"][-1]["status"] = "awaiting_approval"
+        _persist(run, studio)
         return True
     _feed(studio, run, call, result if isinstance(result, dict) else {"result": result})
     return False
@@ -606,6 +764,7 @@ def _finish(studio, run, text: str) -> None:
         studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
     _consume_chat_approval(studio, run)
     run["status"] = "done"
+    _persist(run, studio)
 
 
 def _consume_chat_approval(studio, run) -> None:
@@ -622,6 +781,7 @@ def _partial(run) -> str:
 
 def cancel(studio, run_id: str) -> dict:
     """Stop button: a streaming turn stops at the next token; an idle/paused run stops now."""
+    bind(studio)
     run = RUNS.get(run_id)
     if run is None:
         raise ValueError("Unknown or expired run")
@@ -643,6 +803,10 @@ def cancel(studio, run_id: str) -> dict:
                                           mock=False)
                 _consume_chat_approval(studio, run)
                 run["status"] = "cancelled"
+                _persist(run, studio)
+            elif run["status"] == "interrupted":
+                run["status"] = "cancelled"
+                _persist(run, studio)
         finally:
             lock.release()
     return view(run)
@@ -650,6 +814,7 @@ def cancel(studio, run_id: str) -> dict:
 
 def advance(studio, run_id: str) -> dict:
     """Run the loop until a final answer or a pause. Safe to call from a job."""
+    bind(studio)
     from tmi.streaming import RunCancelled
 
     run = RUNS.get(run_id)
@@ -699,6 +864,7 @@ def advance(studio, run_id: str) -> dict:
                     c["id"] = c.get("id") or f"c{run['turns']}_{i}"
                 run["transcript"].append({"role": "calls", "text": response.get("text") or "", "calls": calls})
                 run["queue"] = list(calls)
+                _persist(run, studio)
         except RunCancelled:
             partial = _partial(run)
             run["final"] = _clean(studio, partial)
@@ -707,6 +873,7 @@ def advance(studio, run_id: str) -> dict:
                                       + "[Stopped by owner]", mock=False)
             _consume_chat_approval(studio, run)
             run["status"] = "cancelled"
+            _persist(run, studio)
             return view(run)
         except Exception as exc:  # noqa: BLE001
             run["status"] = "error"
@@ -716,11 +883,13 @@ def advance(studio, run_id: str) -> dict:
             stored = (run["final"] + "\n\n" if run["final"] else "") + "Chat failed: " + run["error"]
             with studio.db.message_scope(run["conv_id"]):
                 studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
+            _persist(run, studio)
             return view(run)
 
 
 def resolve(studio, run_id: str, decision: str) -> dict:
     """Owner approves or denies the pending step. Returns the run view; caller then calls advance()."""
+    bind(studio)
     run = RUNS.get(run_id)
     if run is None:
         raise ValueError("Unknown or expired run")
@@ -743,11 +912,12 @@ def resolve(studio, run_id: str, decision: str) -> dict:
             if pending["kind"] == "edit":
                 from tmi import code_workspace
                 try:
-                    code_workspace.current().reject(pending["edit_id"])
+                    code_workspace._run_workspace(run).reject(pending["edit_id"])
                 except Exception:  # noqa: BLE001
                     pass
             _feed(studio, run, call, {"error": "The owner denied this step. Do not retry it."})
             run["steps"][-1]["status"] = "denied"
+            _persist(run, studio)
             return view(run)
         try:
             result = _execute_action(studio, run, pending["action"], pending.get("approval_id", ""))
@@ -759,6 +929,7 @@ def resolve(studio, run_id: str, decision: str) -> dict:
 
 def sync_external(studio, run_id: str) -> str | None:
     """If the spend card was approved/denied elsewhere (global approval bar), return that decision."""
+    bind(studio)
     run = RUNS.get(run_id)
     pending = run and run.get("pending")
     if not pending or pending["kind"] != "spend":
