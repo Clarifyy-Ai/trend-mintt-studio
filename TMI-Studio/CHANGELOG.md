@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 — 2026-11-22
+
+- Voice: mic button (MediaRecorder -> `POST /api/voice/transcribe`) and a speaker button on
+  replies (`POST /api/voice/speak`, audio served from /media). Paid providers use the approval
+  card; free faster-whisper / Windows SAPI fallbacks when no key is set.
+- Vision: Auto agent tools `vision_analyze` / `vision_ocr` limited to images attached to the
+  current chat (paths come from the app, never the model); `POST /api/vision` for Image-mode
+  "describe". Cloud is approval-gated, Ollama vision is free.
+- Long-term memory (`<data>/memory.db`): relevant memories are prepended to each Auto turn,
+  explicit "remember ..." requests are saved automatically ("Saved to memory" note), agent tools
+  `memory_add` / `memory_search`, Settings > Memory (search, edit, pin, delete, on/off).
+- Telugu messages add a "reply in Telugu" instruction.
+- Scheduler started with the server: schedules run as Auto chats in a "Scheduled" conversation
+  with a pre-approved cap of max_cost_usd (0 = free Ollama only, otherwise "skipped: no free AI");
+  paid tool steps and handoffs stay pending for the owner. Settings > Schedules and agent tools
+  `schedule_create/list/update/delete` (a schedule that may spend money needs owner confirmation).
+- Desktop control tools (`desktop_*`, when pywinauto is installed); every state-changing action
+  waits for the confirm pop-up unless the owner ticks "Allow desktop control this session".
+
 ## 0.5.0 — 2026-11-22
 
 - New web UI (FastAPI + static HTML/JS) served on 127.0.0.1 only. Run it with

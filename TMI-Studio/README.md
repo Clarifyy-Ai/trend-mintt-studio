@@ -70,6 +70,24 @@ ollama pull qwen2.5:7b
 ```
 
 See `docs/USER_GUIDE.en.md` for each mode and the "Not yet verified" list.
+## Voice, vision, memory, schedules, desktop (0.6.0)
+
+- **Voice**: the mic button in the composer records speech and puts the text in the box
+  (Settings > Voice & desktop can send it automatically). Each reply has a speaker button.
+  Paid voices (OpenAI/Gemini speech-to-text, ElevenLabs/OpenAI speech) ask for approval;
+  without keys it uses local faster-whisper (`pip install faster-whisper`) and the free
+  Windows voice (English only).
+- **Vision**: attach an image and ask about it in Auto chat, or type "describe ..." in Image mode.
+  Without a key it uses a local Ollama vision model (`ollama pull llava`).
+- **Memory**: say "remember that ..." and it is saved (secrets are refused); relevant memories
+  are added to each Auto turn. Manage them in Settings > Memory (search, edit, pin, delete, off switch).
+- **Telugu**: write in Telugu and the agent replies in Telugu.
+- **Schedules**: Settings > Schedules, e.g. "every day at 8am". Runs appear in a "Scheduled" chat.
+  Max cost 0 means free local AI only; paid tools and desktop actions still wait for you.
+- **Desktop control** (needs `pip install pywinauto`): the agent can read windows and, after you
+  confirm each step, click/type/launch apps. "Allow desktop control this session" skips the
+  confirms until restart (off by default).
+
 ## Commands
 
 ```bash

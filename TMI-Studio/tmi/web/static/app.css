@@ -301,3 +301,13 @@ body.code-mode .main { display: none; }
 .cw-ai-form textarea { flex: 1; resize: vertical; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
 @media (max-width: 1100px) { .cw-body { grid-template-columns: 180px 1fr; } .cw-ai { grid-column: 1 / -1; max-height: 40vh; border-left: 0; border-top: 1px solid var(--line); } }
 @media (max-width: 700px) { .cw-body { grid-template-columns: 1fr; } .cw-tree { max-height: 25vh; } }
+
+/* v0.6: voice, memory, schedules */
+.composer .mic { align-self: flex-end; }
+.composer .mic.rec { color: #ff6b6b; animation: tm-pulse 1s infinite; }
+@keyframes tm-pulse { 50% { opacity: .45; } }
+.speak-btn { background: none; border: 0; color: var(--muted, #8a948f); cursor: pointer; font-size: 14px; padding: 2px 6px; align-self: flex-end; opacity: .6; }
+.speak-btn:hover { opacity: 1; }
+.speak-btn:disabled { opacity: .3; cursor: wait; }
+.mem-text { width: 100%; background: transparent; border: 1px solid transparent; color: inherit; font: inherit; padding: 2px 4px; border-radius: 4px; }
+.mem-text:focus { border-color: var(--accent, #9be15d); outline: none; }

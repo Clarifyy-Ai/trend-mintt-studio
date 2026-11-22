@@ -215,6 +215,12 @@ def _module_tool(module, name: str, ctx, args: dict) -> dict:
     return handler(ctx, args) if params[:2] == ["ctx", "args"] else handler(**args)
 
 
+def _spec_call(module, name: str, ctx, args: dict) -> dict:
+    """Call a TOOLS-list entry whose handler takes (ctx, args) positionally."""
+    spec = next(item for item in module.TOOLS if item["name"] == name)
+    return spec["handler"](ctx, args)
+
+
 def _capability_block(studio, tool: AutoTool) -> str | None:
     if not tool.intents:
         return None
@@ -407,6 +413,190 @@ HIGH_LEVEL_PERMISSIONS = {
 }
 
 
+# ---------------------------------------------------------------- v0.6 tools: memory, vision, schedules, desktop
+_MEMORY_STORES: dict[str, object] = {}
+_MEMORY_LOCK = threading.Lock()
+
+
+def memory_store_for(studio):
+    """One MemoryStore per data dir (<data_dir>/memory.db)."""
+    from tmi.memory_store import MemoryStore
+
+    path = str(Path(studio.settings.data_dir) / "memory.db")
+    with _MEMORY_LOCK:
+        if path not in _MEMORY_STORES:
+            _MEMORY_STORES[path] = MemoryStore(path)
+        return _MEMORY_STORES[path]
+
+
+def memory_enabled(studio) -> bool:
+    from tmi.tools.code_assist import read_json
+
+    data = read_json(Path(studio.settings.data_dir) / "memory_settings.json", None)
+    return not isinstance(data, dict) or bool(data.get("enabled", True))
+
+
+def set_memory_enabled(studio, enabled: bool) -> None:
+    from tmi.tools.code_assist import atomic_write_json
+
+    atomic_write_json(Path(studio.settings.data_dir) / "memory_settings.json", {"enabled": bool(enabled)})
+
+
+def _tool_ctx(studio, run=None) -> dict:
+    return {"settings": studio.settings, "gate": studio.gate, "db": studio.db,
+            "transport": getattr(studio, "transport", None), "data_dir": studio.settings.data_dir,
+            "allowed_paths": list((run or {}).get("allowed_paths") or []),
+            "memory_store": memory_store_for(studio)}
+
+
+def _t_memory_add(studio, run, args):
+    from tmi.memory_store import MemoryError as MemError
+
+    if not memory_enabled(studio):
+        return {"error": "Memory is turned off in Settings > Memory."}
+    try:
+        row = memory_store_for(studio).add(str(args.get("text") or ""), str(args.get("category") or "fact"),
+                                           source_conversation=run.get("conv_id"))
+    except MemError as exc:
+        return {"error": str(exc)}
+    return {"status": "saved" if not row.get("duplicate") else "already saved", "id": row["id"]}
+
+
+def _t_memory_search(studio, run, args):
+    if not memory_enabled(studio):
+        return {"error": "Memory is turned off in Settings > Memory."}
+    rows = memory_store_for(studio).search(str(args.get("query") or ""), 8)
+    return {"results": [{"id": r["id"], "text": r["text"], "category": r["category"]} for r in rows]}
+
+
+def _vision_cloud(studio) -> str | None:
+    from tmi import providers as prov
+
+    if studio.settings.provider_mode != "live":
+        return None
+    for name in ("openai", "gemini"):
+        if prov.cloud_key_set(studio.settings, name):
+            return name
+    return None
+
+
+def _vision_call(studio, run, name: str, args: dict, approval_id: str = "", provider: str = "ollama") -> dict:
+    from tmi.tools import vision
+
+    payload = dict(args, provider=provider, approval_id=approval_id)
+    try:
+        res = _module_tool(vision, name, _tool_ctx(studio, run), payload)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"Can't analyze the image: {exc}"}
+    out = {"text": res.get("text", ""), "provider": res.get("provider")}
+    if res.get("fallback_notice"):
+        out["notice"] = res["fallback_notice"]
+    return out
+
+
+def _vision_args(run, args, single: bool) -> dict | str:
+    imgs = list(run.get("allowed_paths") or [])
+    if single:
+        path = str(args.get("image_path") or "") or (imgs[-1] if imgs else "")
+        return {"image_path": path} if path else "Attach an image to the chat first."
+    paths = [str(p) for p in (args.get("image_paths") or [])] or imgs[-5:]
+    if not paths:
+        return "Attach an image to the chat first."
+    return {"image_paths": paths, "question": str(args.get("question") or "Describe this image.")}
+
+
+def _vision_tool(name: str, single: bool):
+    def handler(studio, run, args):
+        from tmi.tools import vision
+
+        call_args = _vision_args(run, args, single)
+        if isinstance(call_args, str):
+            return {"error": call_args}
+        try:  # validate before asking the owner to pay
+            vision.validate_paths(studio.settings, call_args.get("image_paths") or [call_args["image_path"]],
+                                  run.get("allowed_paths"))
+        except Exception as exc:  # noqa: BLE001
+            return {"error": str(exc)}
+        cloud = _vision_cloud(studio)
+        if cloud is None:
+            return _vision_call(studio, run, name, call_args)
+        n = len(call_args.get("image_paths") or [1])
+        est = vision.estimate_cost(studio.settings, cloud, n)
+        return _spend_pause(studio, cloud, name, est, f"Look at {n} image(s) with {cloud}",
+                            {"do": "vision", "tool": name, "args": call_args, "provider": cloud})
+    return handler
+
+
+def _schedule_tool(name: str):
+    def handler(studio, run, args):
+        from tmi import scheduler
+
+        if name in ("schedule_create", "schedule_update") and float(args.get("max_cost_usd") or 0) > 0:
+            return {"__pause__": {"kind": "confirm", "title": "Allow this schedule to spend money on each run?",
+                                  "detail": _mask_args(studio, args),
+                                  "action": {"do": "schedule", "tool": name, "args": args}}}
+        try:
+            return _spec_call(scheduler, name, _tool_ctx(studio, run), args)
+        except (KeyError, ValueError) as exc:
+            return {"error": str(exc).strip("'\"")}
+    return handler
+
+
+def desktop_available() -> bool:
+    import importlib.util
+    import sys
+
+    return sys.platform == "win32" and importlib.util.find_spec("pywinauto") is not None
+
+
+def _desktop_tool(name: str):
+    def handler(studio, run, args):
+        from tmi.tools import desktop_control
+
+        # State-changing desktop actions block here on the HANDOFF confirm card (unless the owner
+        # enabled "Allow desktop control this session" in Settings).
+        return _module_tool(desktop_control, name, _tool_ctx(studio, run), args)
+    return handler
+
+
+_STR_ARR = {"type": "array", "items": {"type": "string"}}
+EXTRA_TOOLS = [
+    AutoTool("memory_add", "Save a lasting fact/preference about the user (no secrets).",
+             {"text": _s(), "category": _s("preference|fact|project|person")}, ["text"], _t_memory_add),
+    AutoTool("memory_search", "Search saved memories.", {"query": _s()}, ["query"], _t_memory_search),
+    AutoTool("vision_analyze", "Answer a question about images attached to this chat (paths optional).",
+             {"question": _s(), "image_paths": _STR_ARR}, ["question"], _vision_tool("vision_analyze", False)),
+    AutoTool("vision_ocr", "Read the text in an attached image.", {"image_path": _s()}, [],
+             _vision_tool("vision_ocr", True)),
+    AutoTool("schedule_create", "Schedule a prompt to run later, e.g. 'daily 08:00', 'every weekday at 9am'.",
+             {"name": _s(), "prompt": _s(), "schedule": _s(), "max_cost_usd": {"type": "number"}},
+             ["prompt", "schedule"], _schedule_tool("schedule_create")),
+    AutoTool("schedule_list", "List scheduled tasks.", {}, [], _schedule_tool("schedule_list")),
+    AutoTool("schedule_update", "Change a scheduled task.",
+             {"id": _s(), "name": _s(), "prompt": _s(), "schedule": _s(), "enabled": {"type": "boolean"},
+              "max_cost_usd": {"type": "number"}}, ["id"], _schedule_tool("schedule_update")),
+    AutoTool("schedule_delete", "Delete a scheduled task.", {"id": _s()}, ["id"], _schedule_tool("schedule_delete")),
+]
+_WIN = _s("window title substring")
+_REF = _s("control ref from desktop_snapshot")
+DESKTOP_TOOLS = [
+    AutoTool("desktop_list_windows", "List open desktop windows.", {}, [], _desktop_tool("desktop_list_windows")),
+    AutoTool("desktop_snapshot", "Read a window's controls (refs).", {"window": _WIN}, ["window"],
+             _desktop_tool("desktop_snapshot")),
+    AutoTool("desktop_focus", "Focus a window (owner confirms).", {"window": _WIN}, ["window"],
+             _desktop_tool("desktop_focus")),
+    AutoTool("desktop_click", "Click a control (owner confirms).", {"ref": _REF}, ["ref"], _desktop_tool("desktop_click")),
+    AutoTool("desktop_type", "Type into a control (owner confirms).", {"ref": _REF, "text": _s()}, ["ref", "text"],
+             _desktop_tool("desktop_type")),
+    AutoTool("desktop_keys", "Press keys, e.g. '^s' (owner confirms).", {"keys": _s()}, ["keys"],
+             _desktop_tool("desktop_keys")),
+    AutoTool("desktop_launch", "Launch an allowlisted app (owner confirms).", {"name": _s()}, ["name"],
+             _desktop_tool("desktop_launch")),
+    AutoTool("desktop_screenshot", "Screenshot a window.", {"window": _WIN}, ["window"],
+             _desktop_tool("desktop_screenshot")),
+]
+
+
 def _mask_args(studio, args) -> str:
     """Arguments for the approval card: secrets masked, key-like fields hidden."""
     def walk(value, key=""):
@@ -472,6 +662,9 @@ def tools_for(agent: dict, run: dict | None = None, studio=None) -> list:
            if tool.name in grants or HIGH_LEVEL_PERMISSIONS[tool.name] in grants]
     names = {t.name for t in out}
     out += [t for t in agent_runtime.available_tools(agent) if t.name not in names]
+    names = {t.name for t in out}
+    extra = EXTRA_TOOLS + (DESKTOP_TOOLS if desktop_available() else [])
+    out += [t for t in extra if t.name not in names]
     if studio is not None and "mcp" in grants:
         names = {t.name for t in out}
         out += [t for t in mcp_tools(studio.settings) if t.name not in names]
@@ -514,6 +707,11 @@ def _execute_action(studio, run, action: dict, approval_id: str) -> dict:
     if do == "mcp_call":
         from tmi import mcp_client
         return mcp_client.call(studio.settings, action["connector"], action["tool"], action["arguments"])
+    if do == "vision":
+        return _vision_call(studio, run, action["tool"], action["args"], approval_id, action["provider"])
+    if do == "schedule":
+        from tmi import scheduler
+        return _spec_call(scheduler, action["tool"], _tool_ctx(studio, run), action["args"])
     if do == "accept_edit":
         from tmi import code_workspace
         return code_workspace.execute_action(studio, run, action)
@@ -565,6 +763,38 @@ def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str =
     project = studio.db.conversation_project(agent["id"])
     if project:
         system += f"\nActive project: {project}."
+    memory_saved: list[str] = []
+    if memory_enabled(studio):
+        try:
+            from tmi.memory_store import MemoryError as MemError, extract_candidates
+
+            store = memory_store_for(studio)
+            block = store.context_block(text)
+            if block:
+                system = block + "\n\n" + system
+            for cand in extract_candidates(text):
+                try:
+                    row = store.add(cand["text"], cand["category"], source_conversation=conv_id)
+                    if not row.get("duplicate"):
+                        memory_saved.append(row["text"])
+                except MemError:
+                    pass
+        except Exception:  # noqa: BLE001 - memory must never break chat
+            pass
+    from tmi.tools.voice import detect_language, reply_language_instruction
+
+    if detect_language(text) == "te":
+        system += "\n" + reply_language_instruction("te")
+    allowed_paths: list[str] = []
+    try:
+        from tmi.chat_files import list_chat_files
+
+        allowed_paths = [item["path"] for item in list_chat_files(studio, agent["id"], conv_id)
+                         if item.get("kind") == "image"]
+    except Exception:  # noqa: BLE001
+        pass
+    if allowed_paths:
+        system += f"\nImages attached to this chat: {len(allowed_paths)} (use vision_analyze / vision_ocr)."
     transcript = [{"role": "system", "content": system}]
     transcript += [{"role": r["role"], "content": _clean(studio, _clip(r["content"], HISTORY_CHARS))} for r in history]
     transcript.append({"role": "user", "content": _clean(studio, text)})
@@ -588,7 +818,8 @@ def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str =
            "steps": [], "media": [], "status": "running", "final": "", "notice": "", "error": "",
            "tokens": [], "stream_turn": 0, "cancel": False,
            "authorized_code_root": authorized_code_root,
-           "authorized_code_assist": authorized_code_assist}
+           "authorized_code_assist": authorized_code_assist,
+           "allowed_paths": allowed_paths, "memory_saved": memory_saved}
     run["data_dir"] = str(Path(studio.settings.data_dir))
     bind(studio)
     RUNS[run["id"]] = run
@@ -758,6 +989,8 @@ def _finish(studio, run, text: str) -> None:
     final = (text or "").strip() or "Done."
     if run["notice"]:
         final = f"({run['notice']})\n\n{final}"
+    if run.get("memory_saved"):
+        final += "\n\n*Saved to memory: " + "; ".join(run["memory_saved"]) + "*"
     run["final"] = _clean(studio, final)
     stored = run["final"] + "".join(f"\n\n[{Path(u).name}]({u})" for u in run["media"])
     with studio.db.message_scope(run["conv_id"]):
@@ -938,3 +1171,55 @@ def sync_external(studio, run_id: str) -> str | None:
     if row and row["status"] in ("granted", "denied"):
         return "approve" if row["status"] == "granted" else "deny"
     return None
+
+
+# ---------------------------------------------------------------- scheduled runs
+SCHEDULED_TITLE = "Scheduled"
+
+
+def scheduled_conversation(studio, agent_id: str) -> str:
+    for row in studio.db.conversations(agent_id):
+        if row["title"] == SCHEDULED_TITLE:
+            return row["id"]
+    return studio.db.create_conversation(agent_id, SCHEDULED_TITLE)["id"]
+
+
+def run_scheduled(studio, schedule: dict) -> dict:
+    """Scheduler run_callback: one Auto run in the "Scheduled" conversation.
+
+    The chat brain gets a pre-granted approval capped at schedule.max_cost_usd (0 = free Ollama only).
+    Paid tools, patches, connector calls and desktop actions still pause for the owner.
+    """
+    from tmi import providers as prov
+
+    agent = studio.db.get_agent(schedule.get("agent_id") or "") or studio.active_agent()
+    cap = float(schedule.get("max_cost_usd") or 0)
+    live = studio.settings.provider_mode == "live"
+    cloud_ok = live and cap > 0 and not prov.use_ollama_directly(studio.settings, agent["provider"])
+    if cloud_ok and cap > _remaining(studio) + 1e-9:
+        return {"status": "skipped", "summary": "skipped: max cost exceeds the remaining budget"}
+    approval = "ollama"
+    if cloud_ok:
+        row = studio.gate.request_spend(provider=agent["provider"], operation="chat", amount_usd=cap,
+                                        note=f"Scheduled task '{schedule.get('name', '')}' (pre-approved cap)")
+        studio.gate.grant(row["id"])
+        approval = row["id"]
+    else:
+        try:
+            free = prov.ollama_status(studio.settings)["model_installed"]
+        except Exception:  # noqa: BLE001
+            free = False
+        if not free:
+            return {"status": "skipped", "summary": "skipped: no free AI"}
+    conv_id = scheduled_conversation(studio, agent["id"])
+    text = str(schedule.get("prompt") or "")
+    run = start_run(studio, agent, conv_id, text, approval)
+    run["scheduled"] = schedule.get("id", "")
+    view_ = advance(studio, run["id"])
+    status = view_["status"]
+    if status == "done":
+        return {"status": "ok", "summary": f"(run {run['id']}) " + _short(view_["final"], 300), "run_id": run["id"]}
+    if status == "awaiting_approval":
+        return {"status": "waiting", "summary": f"(run {run['id']}) waiting for your approval in the Scheduled chat",
+                "run_id": run["id"]}
+    return {"status": "error", "summary": f"(run {run['id']}) " + (view_.get("error") or status), "run_id": run["id"]}

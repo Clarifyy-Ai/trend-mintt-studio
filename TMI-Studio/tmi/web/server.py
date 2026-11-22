@@ -1043,6 +1043,227 @@ def create_app(studio=None) -> FastAPI:
             raise HTTPException(400, _clean(studio, f"{type(exc).__name__}: {exc}"))
         return _clean(studio, result if isinstance(result, dict) else {"result": result})
 
+    # ---- voice (mic + speaker) ----------------------------------------
+    app.state.voice_transport = None   # tests inject a fake HTTP transport
+    app.state.voice_options = {}       # tests inject local_runner / sapi_runner / sapi_check
+
+    def _voice_upload_dir() -> Path:
+        d = studio.settings.data_dir / "media" / "voice" / "uploads"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _media_url_for(path) -> str | None:
+        root = studio.settings.data_dir.resolve()
+        try:
+            p = Path(str(path)).resolve()
+            return "/media/" + p.relative_to(root).as_posix() if p.is_relative_to(root) else None
+        except (OSError, ValueError):
+            return None
+
+    def _voice_paid_provider(kind: str) -> str | None:
+        if studio.settings.provider_mode != "live":
+            return None
+        order = (("openai", "OPENAI_API_KEY"), ("gemini", "GEMINI_API_KEY")) if kind == "stt" else \
+            (("elevenlabs", "ELEVENLABS_API_KEY"), ("openai", "OPENAI_API_KEY"))
+        return next((p for p, key in order if studio.settings.key_set(key)), None)
+
+    def _voice_opts(names) -> dict:
+        return {k: v for k, v in (app.state.voice_options or {}).items() if k in names}
+
+    @app.post("/api/voice/transcribe")
+    async def voice_transcribe(file: UploadFile | None = File(default=None), upload_id: str = "",
+                               approval_id: str = "", language: str = ""):
+        from tmi.tools import voice
+
+        if file is not None:
+            suffix = Path(file.filename or "speech.webm").suffix.lower()
+            if suffix not in voice.AUDIO_MIME:
+                raise HTTPException(400, "Unsupported audio type")
+            upload_id = secrets.token_hex(8)
+            dest = _voice_upload_dir() / f"{upload_id}{suffix}"
+            with dest.open("wb") as handle:
+                shutil.copyfileobj(file.file, handle)
+        if not upload_id.isalnum():
+            raise HTTPException(400, "Upload audio first")
+        found = [p for p in _voice_upload_dir().glob(f"{upload_id}.*")]
+        if not found:
+            raise HTTPException(404, "Unknown upload")
+        provider = _voice_paid_provider("stt")
+        if provider and not approval_id:
+            est = voice.estimate_cost(studio.settings, "transcribe", provider)
+            row = studio.gate.request_spend(provider=provider, operation="transcribe", amount_usd=est,
+                                            note="Transcribe a voice message")
+            return {"status": "approval_required", "approval": _approval_view(row), "upload_id": upload_id}
+        if approval_id:
+            row = studio.db.get_approval(approval_id)
+            if not row or row["status"] != "granted":
+                raise HTTPException(400, "Approval is not granted")
+        try:
+            res = voice.transcribe(studio.settings, studio.gate, app.state.voice_transport,
+                                   audio_path=str(found[0]), language=language or None,
+                                   provider=provider if (provider and approval_id) else "local",
+                                   approval_id=approval_id, **_voice_opts({"local_runner"}))
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "faster-whisper" in msg or "not installed" in msg:
+                msg = "No free speech-to-text installed (pip install faster-whisper) and no paid key set."
+            raise HTTPException(400, _clean(studio, msg))
+        return _clean(studio, {"status": "ok", "text": res.get("text", ""), "language": res.get("language"),
+                               "provider": res.get("provider")})
+
+    @app.post("/api/voice/speak")
+    def voice_speak(body: dict = Body(...)):
+        from tmi.tools import voice
+
+        text = str(body.get("text") or "").strip()[:4000]
+        if not text:
+            raise HTTPException(400, "Nothing to speak")
+        approval_id = str(body.get("approval_id") or "")
+        provider = _voice_paid_provider("tts")
+        if provider and not approval_id:
+            est = voice.estimate_cost(studio.settings, "speak", provider, text)
+            row = studio.gate.request_spend(provider=provider, operation="tts", amount_usd=est,
+                                            note=f"Read a reply aloud ({len(text)} chars)")
+            return {"status": "approval_required", "approval": _approval_view(row)}
+        if approval_id:
+            row = studio.db.get_approval(approval_id)
+            if not row or row["status"] != "granted":
+                raise HTTPException(400, "Approval is not granted")
+        try:
+            res = voice.speak(studio.settings, studio.gate, app.state.voice_transport, text=text,
+                              provider=provider if (provider and approval_id) else "sapi",
+                              approval_id=approval_id, **_voice_opts({"sapi_runner", "sapi_check"}))
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "sapi" in msg.lower():
+                msg = ("Free voice (Windows SAPI) reads English only. Add ELEVENLABS_API_KEY or OPENAI_API_KEY "
+                       "for Telugu speech.")
+            raise HTTPException(400, _clean(studio, msg))
+        url = _media_url_for(res["path"])
+        if not url:
+            raise HTTPException(500, "Audio was saved outside the media folder")
+        return {"status": "ok", "url": url, "provider": res.get("provider")}
+
+    # ---- vision (Image mode "describe") --------------------------------
+    @app.post("/api/vision")
+    def vision_describe(body: dict = Body(...)):
+        from tmi.tools import vision
+
+        rel = str(body.get("path") or "")
+        question = str(body.get("question") or "Describe this image.").strip()
+        root = studio.settings.data_dir.resolve()
+        target = (root / rel).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()
+        if not target.is_relative_to(root / "chat_files") and not target.is_relative_to(root / "media"):
+            raise HTTPException(400, "Pick an image attached to this chat")
+        approval_id = str(body.get("approval_id") or "")
+        cloud = auto_agent._vision_cloud(studio)
+        if cloud and not approval_id:
+            row = studio.gate.request_spend(provider=cloud, operation="vision_analyze",
+                                            amount_usd=vision.estimate_cost(studio.settings, cloud, 1),
+                                            note=f"Describe an image: {question[:80]}")
+            return {"status": "approval_required", "approval": _approval_view(row)}
+        try:
+            res = vision.analyze_image(studio.settings, studio.gate, getattr(studio, "transport", None),
+                                       image_paths=[str(target)], question=question,
+                                       provider=cloud if (cloud and approval_id) else "ollama",
+                                       approval_id=approval_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, _clean(studio, str(exc)))
+        return _clean(studio, {"text": res.get("text", ""), "provider": res.get("provider"),
+                               "notice": res.get("fallback_notice", "")})
+
+    # ---- memory ---------------------------------------------------------
+    @app.get("/api/memory")
+    def memory_list(q: str = ""):
+        store = auto_agent.memory_store_for(studio)
+        return {"enabled": auto_agent.memory_enabled(studio), "memories": store.list(q.strip() or None)}
+
+    @app.post("/api/memory")
+    def memory_add(body: dict = Body(...)):
+        from tmi.memory_store import MemoryError as MemError
+        try:
+            return auto_agent.memory_store_for(studio).add(str(body.get("text") or ""),
+                                                           str(body.get("category") or "fact"),
+                                                           pinned=bool(body.get("pinned")))
+        except MemError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.patch("/api/memory/{memory_id}")
+    def memory_update(memory_id: int, body: dict = Body(...)):
+        from tmi.memory_store import MemoryError as MemError
+        try:
+            return auto_agent.memory_store_for(studio).update(
+                memory_id, text=body.get("text"), category=body.get("category"),
+                pinned=None if body.get("pinned") is None else bool(body["pinned"]))
+        except MemError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.delete("/api/memory/{memory_id}")
+    def memory_delete(memory_id: int):
+        return {"ok": auto_agent.memory_store_for(studio).delete(memory_id)}
+
+    @app.post("/api/memory/settings")
+    def memory_settings(body: dict = Body(...)):
+        auto_agent.set_memory_enabled(studio, bool(body.get("enabled")))
+        return {"enabled": auto_agent.memory_enabled(studio)}
+
+    # ---- schedules --------------------------------------------------------
+    from tmi import scheduler as sched_mod
+
+    sched = sched_mod.Scheduler(studio.settings.data_dir, lambda s: auto_agent.run_scheduled(studio, s))
+    app.state.scheduler = sched
+    sched_mod.set_default(sched)
+    app.router.on_startup.append(sched.start)
+    app.router.on_shutdown.append(sched.stop)
+
+    @app.get("/api/schedules")
+    def schedules_list():
+        return {"schedules": _clean(studio, sched.store.list())}
+
+    @app.post("/api/schedules")
+    def schedules_create(body: dict = Body(...)):
+        try:
+            return sched.store.create(str(body.get("name") or ""), str(body.get("prompt") or ""),
+                                      str(body.get("schedule") or ""), float(body.get("max_cost_usd") or 0),
+                                      bool(body.get("enabled", True)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.patch("/api/schedules/{sid}")
+    def schedules_update(sid: str, body: dict = Body(...)):
+        try:
+            return sched.store.update(sid, **{k: body[k] for k in sched_mod.ScheduleStore.EDITABLE if k in body})
+        except KeyError:
+            raise HTTPException(404, "Unknown schedule")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.delete("/api/schedules/{sid}")
+    def schedules_delete(sid: str):
+        if not sched.store.delete(sid):
+            raise HTTPException(404, "Unknown schedule")
+        return {"ok": True}
+
+    @app.post("/api/schedules/{sid}/run")
+    def schedules_run(sid: str):
+        try:
+            return {"ok": sched.run_now(sid)}
+        except KeyError:
+            raise HTTPException(404, "Unknown schedule")
+
+    # ---- desktop control (owner-only switch; never an agent tool) -------
+    @app.get("/api/desktop/session")
+    def desktop_session():
+        from tmi.tools import desktop_control
+        return {"allow": desktop_control.get_controller().allow_session,
+                "available": auto_agent.desktop_available()}
+
+    @app.post("/api/desktop/session")
+    def desktop_session_set(body: dict = Body(...)):
+        from tmi.tools import desktop_control
+        desktop_control.get_controller().set_allow_session(bool(body.get("allow")))
+        return desktop_session()
+
     # ---- static UI ----------------------------------------------------
     @app.get("/")
     def index():

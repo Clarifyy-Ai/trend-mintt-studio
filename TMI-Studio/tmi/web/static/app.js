@@ -162,6 +162,7 @@
   function msgEl(role, html, meta) {
     const el = document.createElement("div"); el.className = "msg " + role;
     el.innerHTML = `<div class="avatar">TM</div><div class="bubble">${html}${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>`;
+    if (role === "assistant") { const b = document.createElement("button"); b.type = "button"; b.className = "speak-btn"; b.title = "Read aloud"; b.innerHTML = "&#128264;"; el.appendChild(b); }
     return el;
   }
   function renderMessages(rows) {
@@ -381,6 +382,18 @@
     scrollDown(); refreshJobs();
   }
 
+  async function describeImage(text, approvalId) {
+    if (!approvalId) { $("#empty").hidden = true; $("#messages").appendChild(msgEl("user", esc(text))); }
+    const ph = pending();
+    try {
+      const r = await api("/api/vision", { method: "POST", body: { path: state.lastImage, question: text, approval_id: approvalId || "" } });
+      ph.remove();
+      if (r.status === "approval_required") { approvalCard(r.approval, () => withBusy(() => describeImage(text, r.approval.id))); return; }
+      const el = msgEl("assistant", "", "vision" + (r.provider ? " · " + r.provider : "")); $("#messages").appendChild(el);
+      await typeOut($(".bubble", el), (r.notice ? `(${r.notice})\n\n` : "") + (r.text || "(no answer)"));
+    } catch (e) { ph.remove(); $("#messages").appendChild(msgEl("assistant", `<p>${esc(e.message)}</p>`, "vision")); }
+  }
+
   async function withBusy(fn) {
     state.busy = true; $("#sendBtn").disabled = true;
     try { await fn(); } catch (e) { toast(e.message, true); $(".typing") && $(".typing").closest(".msg").remove(); }
@@ -393,12 +406,55 @@
     const tool = toolFor(state.mode);
     withBusy(async () => {
       if (!state.conv) { const c = await api("/api/conversations", { method: "POST", body: {} }); state.conv = c.id; }
-      if (tool) await runTool(tool, text); else await sendChat(state.mode === "chat" ? text : `[${state.mode}] ${text}`, "", state.mode === "chat");
+      if (state.mode === "image" && /^(describe|what|read|ocr)\b/i.test(text) && state.lastImage) await describeImage(text);
+      else if (tool) await runTool(tool, text); else await sendChat(state.mode === "chat" ? text : `[${state.mode}] ${text}`, "", state.mode === "chat");
     });
   };
   const autosize = () => { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; };
   $("#input").addEventListener("input", autosize);
   $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); } });
+
+  // ---------- voice: mic -> transcribe, speaker -> speak ----------
+  const pref = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v === "1"; } catch (_) { return d; } };
+  const setPref = (k, v) => { try { localStorage.setItem(k, v ? "1" : "0"); } catch (_) {} };
+  let recorder = null, chunks = [];
+  async function transcribe(fd, query) {
+    const r = await api("/api/voice/transcribe" + (query || ""), { method: "POST", body: fd || new FormData() });
+    if (r.status === "approval_required") {
+      approvalCard(r.approval, () => transcribe(null, `?upload_id=${encodeURIComponent(r.upload_id)}&approval_id=${encodeURIComponent(r.approval.id)}`).catch((e) => toast(e.message, true)));
+      toast("Approve the transcription cost to continue"); return;
+    }
+    const t = $("#input"); t.value = (t.value ? t.value + " " : "") + (r.text || ""); autosize(); t.focus();
+    if (pref("tm-voice-autosend", false) && r.text) $("#composer").requestSubmit();
+  }
+  $("#micBtn").onclick = async () => {
+    const btn = $("#micBtn");
+    if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+    if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") return toast("Microphone is not available in this window", true);
+    let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { return toast("Microphone permission denied", true); }
+    chunks = []; recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop()); btn.classList.remove("rec");
+      const fd = new FormData(); fd.append("file", new Blob(chunks, { type: "audio/webm" }), "speech.webm");
+      btn.disabled = true; try { await transcribe(fd); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+    };
+    recorder.start(); btn.classList.add("rec"); toast("Recording... click the mic again to stop");
+  };
+  async function speak(text, btn, approvalId) {
+    btn.disabled = true;
+    try {
+      const r = await api("/api/voice/speak", { method: "POST", body: { text, approval_id: approvalId || "" } });
+      if (r.status === "approval_required") { approvalCard(r.approval, () => speak(text, btn, r.approval.id)); toast("Approve the voice cost to play"); return; }
+      new Audio(r.url).play().catch((e) => toast(e.message, true));
+    } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".speak-btn"); if (!b) return;
+    const bubble = b.closest(".msg").querySelector(".bubble");
+    const text = (bubble.querySelector(".final") || bubble).innerText.trim();
+    if (text) speak(text, b); else toast("Nothing to read yet");
+  });
 
   // attachments
   function renderAttachments() { $("#attachList").innerHTML = state.attachments.map((a) => `<span class="chip">&#128206; ${esc(a)}</span>`).join(""); }
@@ -406,7 +462,7 @@
     const f = e.target.files[0]; e.target.value = ""; if (!f) return;
     if (!state.conv) { const c = await api("/api/conversations", { method: "POST", body: {} }); state.conv = c.id; await loadConversations(); }
     const fd = new FormData(); fd.append("file", f);
-    try { await api(`/api/conversations/${state.conv}/attachments`, { method: "POST", body: fd }); state.attachments.push(f.name); renderAttachments(); toast("Attached " + f.name); }
+    try { const item = await api(`/api/conversations/${state.conv}/attachments`, { method: "POST", body: fd }); state.attachments.push(f.name); if (item && item.kind === "image") state.lastImage = item.path; renderAttachments(); toast("Attached " + f.name); }
     catch (err) { toast(err.message, true); }
   };
 
@@ -535,7 +591,7 @@
   $("#openSettings").onclick = () => openSettings("keys");
   async function openSettings(tab) {
     openDrawer("Settings", `<p class="muted">Loading...</p>`, true);
-    const tabs = `<div class="tabs"><button class="chip ${tab === "keys" ? "active" : ""}" data-tab="keys">API keys</button><button class="chip ${tab === "providers" ? "active" : ""}" data-tab="providers">Providers</button><button class="chip ${tab === "budget" ? "active" : ""}" data-tab="budget">Budget & approvals</button><button class="chip ${tab === "connectors" ? "active" : ""}" data-tab="connectors">Connectors</button></div>`;
+    const tabs = `<div class="tabs"><button class="chip ${tab === "keys" ? "active" : ""}" data-tab="keys">API keys</button><button class="chip ${tab === "providers" ? "active" : ""}" data-tab="providers">Providers</button><button class="chip ${tab === "budget" ? "active" : ""}" data-tab="budget">Budget & approvals</button><button class="chip ${tab === "connectors" ? "active" : ""}" data-tab="connectors">Connectors</button><button class="chip ${tab === "memory" ? "active" : ""}" data-tab="memory">Memory</button><button class="chip ${tab === "schedules" ? "active" : ""}" data-tab="schedules">Schedules</button><button class="chip ${tab === "desktop" ? "active" : ""}" data-tab="desktop">Voice &amp; desktop</button></div>`;
     try {
       if (tab === "keys") {
         const s = await api("/api/settings");
@@ -566,6 +622,18 @@
         };
       } else if (tab === "connectors") {
         await renderConnectors(tabs);
+      } else if (tab === "memory") {
+        await renderMemory(tabs);
+      } else if (tab === "schedules") {
+        await renderSchedules(tabs);
+      } else if (tab === "desktop") {
+        const d = await api("/api/desktop/session");
+        $("#drawerBody").innerHTML = tabs + `<div class="card"><b>Voice</b><div class="field"><label><input type="checkbox" id="vAuto" ${pref("tm-voice-autosend", false) ? "checked" : ""}> Send automatically after voice transcription</label></div>
+          <p class="muted">The mic uses OpenAI/Gemini when a key is set (asks you to approve), otherwise local faster-whisper if installed. The speaker uses ElevenLabs/OpenAI (approval) or the free Windows voice for English.</p></div>
+          <div class="card"><b>Desktop control</b><div class="field"><label><input type="checkbox" id="dAllow" ${d.allow ? "checked" : ""}> Allow desktop control this session (skip the confirm for each click/type)</label></div>
+          <p class="muted">${d.available ? "Off by default: every desktop action asks you first. Resets when the app restarts." : "pywinauto is not installed, so the agent has no desktop tools (pip install pywinauto)."}</p></div>`;
+        $("#vAuto").onchange = (e) => setPref("tm-voice-autosend", e.target.checked);
+        $("#dAllow").onchange = async (e) => { try { await api("/api/desktop/session", { method: "POST", body: { allow: e.target.checked } }); toast(e.target.checked ? "Desktop control allowed for this session" : "Desktop actions will ask first"); } catch (err) { toast(err.message, true); } };
       } else {
         const d = await api("/api/approvals?status=");
         $("#drawerBody").innerHTML = tabs + `<div class="card"><div class="row"><div class="grow">Budget <b>${fmtUsd(d.budget_usd)}</b></div><div>Spent <b>${fmtUsd(d.spent_usd)}</b></div><div>Remaining <b style="color:var(--accent)">${fmtUsd(d.remaining_usd)}</b></div></div></div>` +
@@ -621,6 +689,66 @@
     }));
     body.querySelectorAll("[data-rm]").forEach((el) => (el.onclick = async () => { if (!confirm(`Remove connector ${el.dataset.rm}?`)) return; try { await api(`/api/connectors/${encodeURIComponent(el.dataset.rm)}`, { method: "DELETE" }); reload(); } catch (err) { toast(err.message, true); } }));
   }
+  // Memory: list / search / edit / pin / delete + on/off
+  const rebindTabs = () => $("#drawerBody").querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => openSettings(b.dataset.tab)));
+  async function renderMemory(tabs, q = "") {
+    const d = await api("/api/memory?q=" + encodeURIComponent(q));
+    const rows = d.memories.map((m) => `<div class="card" data-mem="${m.id}"><div class="row"><div class="grow"><input class="mem-text" value="${esc(m.text)}"><div class="muted">${esc(m.category)}${m.pinned ? " · pinned" : ""} · ${esc((m.updated_at || "").slice(0, 16).replace("T", " "))}</div></div>
+      <button class="btn small" data-mact="pin">${m.pinned ? "Unpin" : "Pin"}</button><button class="btn small" data-mact="save">Save</button><button class="btn small" data-mact="del">Delete</button></div></div>`).join("");
+    $("#drawerBody").innerHTML = tabs + `<div class="card"><label><input type="checkbox" id="memOn" ${d.enabled ? "checked" : ""}> Use memory in Auto chats (relevant memories are added to each turn; "remember ..." saves new ones)</label></div>
+      <input class="search" id="memQ" placeholder="Search memories" value="${esc(q)}">
+      <form id="memAdd" class="row" style="margin:8px 0"><input class="grow" name="text" placeholder="Add a memory, e.g. I prefer short Telugu titles"><button class="btn primary small">Add</button></form>
+      ${rows || `<p class="muted">No memories yet. Say "remember that ..." in chat.</p>`}`;
+    const body = $("#drawerBody");
+    const again = () => renderMemory(tabs, $("#memQ") ? $("#memQ").value : "").then(rebindTabs);
+    $("#memOn").onchange = async (e) => { try { await api("/api/memory/settings", { method: "POST", body: { enabled: e.target.checked } }); toast(e.target.checked ? "Memory on" : "Memory off"); } catch (err) { toast(err.message, true); } };
+    let t; $("#memQ").oninput = () => { clearTimeout(t); t = setTimeout(() => again().then(() => { const i = $("#memQ"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }), 300); };
+    $("#memAdd").onsubmit = async (e) => { e.preventDefault(); try { await api("/api/memory", { method: "POST", body: { text: e.target.elements["text"].value } }); again(); } catch (err) { toast(err.message, true); } };
+    body.querySelectorAll("[data-mact]").forEach((b) => (b.onclick = async () => {
+      const card = b.closest("[data-mem]"), id = card.dataset.mem;
+      try {
+        if (b.dataset.mact === "del") { if (!confirm("Delete this memory?")) return; await api(`/api/memory/${id}`, { method: "DELETE" }); }
+        else if (b.dataset.mact === "pin") await api(`/api/memory/${id}`, { method: "PATCH", body: { pinned: b.textContent === "Pin" } });
+        else await api(`/api/memory/${id}`, { method: "PATCH", body: { text: card.querySelector(".mem-text").value } });
+        toast("Saved"); again();
+      } catch (err) { toast(err.message, true); }
+    }));
+  }
+
+  // Schedules: create / list / enable / run now / delete
+  async function renderSchedules(tabs) {
+    const d = await api("/api/schedules");
+    const card = (s) => {
+      const run = /\(run ([0-9a-f]+)\)/.exec(s.last_result || "");
+      return `<div class="card" data-sid="${esc(s.id)}"><div class="row"><div class="grow"><b>${esc(s.name)}</b> <span class="muted">${esc(s.schedule_text || s.schedule)} · max $${Number(s.max_cost_usd || 0).toFixed(2)}</span>
+        <div class="muted">Next: ${esc((s.next_run || "-").replace("T", " "))}${s.running ? " · running" : ""}</div>
+        <div class="muted">Last: ${esc(s.last_result || "never")}</div></div>
+        <label><input type="checkbox" data-sen ${s.enabled ? "checked" : ""}> on</label>
+        <button class="btn small" data-sact="run">Run now</button>${run ? `<button class="btn small" data-open="${run[1]}">Open run</button>` : ""}<button class="btn small" data-sact="del">Delete</button></div>
+        ${(s.history || []).length ? `<details><summary class="muted">History (${s.history.length})</summary>${s.history.slice().reverse().slice(0, 20).map((h) => `<div class="muted">${esc((h.at || "").replace("T", " "))} · ${esc(h.status)} · ${esc(h.summary)}</div>`).join("")}</details>` : ""}</div>`;
+    };
+    $("#drawerBody").innerHTML = tabs + `<p class="muted">Scheduled prompts run as Auto chats in a "Scheduled" conversation. Max cost 0 = free local AI only. Paid tools, patches and desktop actions still wait for you.</p>
+      <div class="card"><b>New schedule</b><form id="schedForm">
+        <div class="field"><label>Name</label><input name="name" placeholder="Morning brief"></div>
+        <div class="field"><label>Prompt</label><textarea name="prompt" rows="2" required placeholder="Summarize trending Telugu news topics"></textarea></div>
+        <div class="field"><label>When (e.g. every day at 8am, weekdays 09:30, every 2 hours, once 2026-12-01 08:00)</label><input name="schedule" required></div>
+        <div class="field"><label>Max cost per run (USD)</label><input name="max_cost_usd" type="number" min="0" step="0.01" value="0"></div>
+        <button class="btn primary">Create</button></form></div>` + (d.schedules.map(card).join("") || `<p class="muted">No schedules yet.</p>`);
+    const body = $("#drawerBody"), again = () => renderSchedules(tabs).then(rebindTabs);
+    $("#schedForm").onsubmit = async (e) => { e.preventDefault(); const f = e.target.elements;
+      try { await api("/api/schedules", { method: "POST", body: { name: f["name"].value, prompt: f["prompt"].value, schedule: f["schedule"].value, max_cost_usd: Number(f["max_cost_usd"].value || 0) } }); toast("Scheduled"); again(); } catch (err) { toast(err.message, true); } };
+    body.querySelectorAll("[data-sen]").forEach((el) => (el.onchange = async () => { try { await api(`/api/schedules/${el.closest("[data-sid]").dataset.sid}`, { method: "PATCH", body: { enabled: el.checked } }); again(); } catch (err) { toast(err.message, true); } }));
+    body.querySelectorAll("[data-sact]").forEach((b) => (b.onclick = async () => {
+      const id = b.closest("[data-sid]").dataset.sid;
+      try {
+        if (b.dataset.sact === "del") { if (!confirm("Delete this schedule?")) return; await api(`/api/schedules/${id}`, { method: "DELETE" }); }
+        else { const r = await api(`/api/schedules/${id}/run`, { method: "POST" }); toast(r.ok ? "Started" : "Already running"); }
+        setTimeout(again, 500);
+      } catch (err) { toast(err.message, true); }
+    }));
+    body.querySelectorAll("[data-open]").forEach((b) => (b.onclick = async () => { closeDrawer(); await loadConversations(); const c = state.convs.find((x) => x.title === "Scheduled"); if (c) await selectConv(c.id); runAuto(b.dataset.open); }));
+  }
+
   function updateModePill(mode) { const p = $("#modePill"); p.textContent = mode === "live" ? "Live" : "Mock mode"; p.className = "mode-pill" + (mode === "live" ? " live" : ""); }
 
   // ---------- boot ----------

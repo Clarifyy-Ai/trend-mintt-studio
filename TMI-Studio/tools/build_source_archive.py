@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from tmi import __version__  # noqa: E402
 
 FOLDERS = ("tmi", "pipeline", "tests", "reference", "config", "brand", "assets", "docs", "tools")
-FILES = ("desktop_app.py", "tmi.py", "setup.bat", "run_tmi.bat", "update.bat", "test_windows.bat",
+FILES = ("desktop_app.py", "desktop_web.py", "TMI Studio.spec", "tmi.py", "setup.bat", "run_tmi.bat", "update.bat", "test_windows.bat",
          "requirements.txt", "pyproject.toml", "README.md", "CHANGELOG.md", ".env.example")
 SKIP_DIRS = {"__pycache__", ".pytest_cache", ".git", ".venv", "data", "dist", "build"}
 SKIP_SUFFIXES = {".pyc", ".db", ".sqlite", ".pem", ".key", ".p12", ".pfx"}
