@@ -24,9 +24,18 @@ def free_port() -> int:
 
 
 def start_server(port: int):
+    import os
+    import sys
+
     import uvicorn
 
     from tmi.web.server import create_app
+
+    # A windowed (no-console) exe has no stdout/stderr; uvicorn's log setup needs them.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
     config = uvicorn.Config(create_app(), host=HOST, port=port, log_level="warning", access_log=False)
     server = uvicorn.Server(config)

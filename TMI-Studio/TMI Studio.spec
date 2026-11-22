@@ -11,7 +11,7 @@ datas += collect_data_files('webview')
 datas += collect_data_files('playwright')
 
 a = Analysis(['desktop_web.py'], pathex=[], binaries=[], datas=datas, hiddenimports=hiddenimports,
-             hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False, optimize=0)
+             hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=['pkg_resources', 'setuptools'], noarchive=False, optimize=0)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='TMI Studio', debug=False,
           bootloader_ignore_signals=False, strip=False, upx=True, console=False,
