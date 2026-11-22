@@ -1,0 +1,976 @@
+"""FastAPI backend for the Trend Mintt Studio web UI.
+
+Binds only to 127.0.0.1 (see tmi.webapp). Reuses Studio, Database, Gate,
+JobRunner, config and integrations. Never returns or logs API key values.
+"""
+
+from __future__ import annotations
+
+import importlib
+import mimetypes
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from tmi.config import KEY_NAMES, load_settings, parse_env_text, settings_env_path, write_env_file
+from tmi.redact import mask, redact
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}
+SETTING_FIELDS = {"TMI_PROVIDER_MODE", "TMI_BUDGET_INR", "TMI_ALLOW_LIVE_RUN",
+                  "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL"}
+
+# name -> callable(studio, payload: dict) -> dict
+TOOL_REGISTRY: dict[str, Callable] = {}
+TOOL_MODULES = ("image_gen", "video_gen", "code_assist", "web_research", "browser_control", "browser_agent", "terminal", "capabilities")
+
+
+def register_tool(name: str, func: Callable) -> None:
+    TOOL_REGISTRY[name] = func
+
+
+TOOL_SPECS: dict[str, dict] = {}
+
+
+def _adapt_handler(handler: Callable) -> Callable:
+    """Tools use either handler(ctx, args) or handler(**kwargs); expose both as (studio, body)."""
+    import inspect
+
+    try:
+        params = list(inspect.signature(handler).parameters)
+    except (TypeError, ValueError):
+        params = []
+    if params[:2] == ["ctx", "args"]:
+        return lambda studio, body: handler(studio, body or {})
+    return lambda studio, body: handler(**(body or {}))
+
+
+def _setup_tool_modules(studio) -> None:
+    """Bind module-level tool state (workspace, research config) to this studio."""
+    try:
+        from tmi.tools import web_research
+        web_research.configure(settings=studio.settings, gate=studio.gate)
+    except Exception:
+        pass
+    try:
+        from tmi.tools import code_assist
+
+        def _register(root: str, llm_provider: str = "openai"):
+            code_assist.register_workspace(root, settings=studio.settings, gate=studio.gate, llm_provider=llm_provider)
+            return {"workspace": str(root)}
+
+        TOOL_REGISTRY["code_register_workspace"] = lambda st, body: _register(**(body or {}))
+    except Exception:
+        pass
+
+
+def load_tools() -> dict[str, Callable]:
+    """Import optional tmi.tools.* modules. Supported shapes: register(registry),
+    TOOLS dict, or a module-level run(ctx, payload). Missing modules are skipped."""
+    for mod_name in TOOL_MODULES:
+        try:
+            module = importlib.import_module(f"tmi.tools.{mod_name}")
+        except ImportError:
+            continue
+        except Exception:  # a broken optional tool must not break the app
+            continue
+        try:
+            if callable(getattr(module, "register", None)):
+                module.register(TOOL_REGISTRY)
+            elif isinstance(getattr(module, "TOOLS", None), dict):
+                TOOL_REGISTRY.update(module.TOOLS)
+            elif isinstance(getattr(module, "TOOLS", None), list):
+                for spec in module.TOOLS:
+                    TOOL_REGISTRY[spec["name"]] = _adapt_handler(spec["handler"])
+                    TOOL_SPECS[spec["name"]] = {k: v for k, v in spec.items() if k != "handler"}
+            elif callable(getattr(module, "run", None)):
+                TOOL_REGISTRY.setdefault(mod_name, module.run)
+        except Exception:
+            continue
+    return TOOL_REGISTRY
+
+
+def _clean(studio, value):
+    secrets = studio.settings.secret_values()
+    if isinstance(value, str):
+        return redact(value, secrets) if secrets else value
+    if isinstance(value, dict):
+        return {k: _clean(studio, v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(studio, v) for v in value]
+    return value
+
+
+def chat_estimate_usd(studio, agent: dict, text: str) -> float:
+    """Same provisional cap the desktop GUI shows before a live chat."""
+    from tmi.catalog import openai_estimate_usd, rough_tokens
+    from tmi.providers import use_ollama_directly
+
+    if use_ollama_directly(studio.settings, agent["provider"]):
+        return 0.0
+    if agent["provider"] == "openai":
+        history = [row["content"] for row in studio.db.messages(agent["id"], 24)
+                   if row["role"] in ("user", "assistant") and not row["mock"]]
+        prompt = agent["system_prompt"] + (agent.get("memory") or "") + "\n".join(history[-12:]) + text
+        amount = max(0.15, openai_estimate_usd(rough_tokens(prompt), 400) * 3)
+    else:
+        amount = max(0.15, float(studio.settings.estimates.get("gemini_chat") or 0.05) * 3)
+    return round(amount, 4)
+
+
+def create_app(studio=None) -> FastAPI:
+    if studio is None:
+        from tmi.paths import data_dir
+        from tmi.studio import Studio
+
+        studio = Studio.open(data_path=data_dir(), start_workers=True)
+    load_tools()
+    _setup_tool_modules(studio)
+    try:
+        from tmi.tools import browser_agent
+        browser_agent.register_job(studio)
+    except Exception:
+        pass
+    app = FastAPI(title="Trend Mintt Studio", docs_url=None, redoc_url=None)
+    app.state.studio = studio
+
+    def agent_or_active(agent_id: str | None) -> dict:
+        if agent_id:
+            agent = studio.db.get_agent(agent_id)
+            if not agent:
+                raise HTTPException(404, "Unknown agent")
+            return agent
+        return studio.active_agent()
+
+    def conversation(agent_id: str, conv_id: str) -> dict:
+        for row in studio.db.conversations(agent_id):
+            if row["id"] == conv_id:
+                return row
+        raise HTTPException(404, "Unknown conversation")
+
+    @app.exception_handler(ValueError)
+    async def _value_error(_req, exc):
+        return JSONResponse({"detail": _clean(studio, str(exc))}, status_code=400)
+
+    # ---- basics -------------------------------------------------------
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "mode": studio.settings.provider_mode, "tools": sorted(TOOL_REGISTRY)}
+
+    @app.get("/api/agents")
+    def agents():
+        active = studio.active_agent()["id"]
+        return {"active": active, "agents": [
+            {k: a[k] for k in ("id", "name", "provider", "model", "context_label") if k in a}
+            for a in studio.db.agents()]}
+
+    @app.post("/api/agents/{agent_id}/select")
+    def select_agent(agent_id: str):
+        agent_or_active(agent_id)
+        studio.select_agent(agent_id)
+        return {"active": agent_id}
+
+    # ---- conversations ------------------------------------------------
+    @app.get("/api/conversations")
+    def list_conversations(q: str = "", agent_id: str | None = None):
+        agent = agent_or_active(agent_id)
+        rows = studio.db.search_conversations(agent["id"], q) if q.strip() else studio.db.conversations(agent["id"])
+        return {"agent_id": agent["id"], "active": studio.db.active_conversation_id(agent["id"]),
+                "conversations": rows}
+
+    @app.post("/api/conversations")
+    def new_conversation(body: dict = Body(default={})):
+        agent = agent_or_active(body.get("agent_id"))
+        row = studio.db.create_conversation(agent["id"], body.get("title") or "New conversation")
+        studio.db.select_conversation(agent["id"], row["id"])
+        return row
+
+    @app.patch("/api/conversations/{conv_id}")
+    def rename_conversation(conv_id: str, body: dict = Body(...)):
+        agent = agent_or_active(body.get("agent_id"))
+        conversation(agent["id"], conv_id)
+        return studio.db.rename_conversation(agent["id"], conv_id, str(body.get("title", "")))
+
+    @app.delete("/api/conversations/{conv_id}")
+    def delete_conversation(conv_id: str, agent_id: str | None = None):
+        agent = agent_or_active(agent_id)
+        conversation(agent["id"], conv_id)
+        return {"active": studio.db.delete_conversation(agent["id"], conv_id)}
+
+    @app.post("/api/conversations/{conv_id}/select")
+    def select_conversation(conv_id: str, agent_id: str | None = None):
+        agent = agent_or_active(agent_id)
+        conversation(agent["id"], conv_id)
+        return studio.db.select_conversation(agent["id"], conv_id)
+
+    @app.get("/api/conversations/{conv_id}/messages")
+    def messages(conv_id: str, agent_id: str | None = None):
+        agent = agent_or_active(agent_id)
+        conversation(agent["id"], conv_id)
+        with studio.db.message_scope(conv_id):
+            rows = studio.db.messages(agent["id"], 200)
+        return {"messages": _clean(studio, rows)}
+
+    @app.post("/api/conversations/{conv_id}/messages", status_code=202)
+    def send_message(conv_id: str, body: dict = Body(...)):
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise HTTPException(400, "Message is empty")
+        agent = agent_or_active(body.get("agent_id"))
+        conversation(agent["id"], conv_id)
+        studio.db.select_conversation(agent["id"], conv_id)
+        approval_id = str(body.get("approval_id") or "")
+        from tmi import providers as prov
+        if (studio.settings.provider_mode == "live" and not text.startswith("/") and not approval_id
+                and prov.use_ollama_directly(studio.settings, agent["provider"])
+                and prov.ollama_status(studio.settings)["model_installed"]):
+            # No cloud key: answer with local Ollama, no approval, $0.
+            job_id = studio.enqueue_chat(agent["id"], text, live_approval="ollama")
+            return {"status": "queued", "job_id": job_id, "provider": "ollama"}
+        if studio.settings.provider_mode == "live" and not text.startswith("/"):
+            key = "OPENAI_API_KEY" if agent["provider"] == "openai" else "GEMINI_API_KEY"
+            if not studio.settings.key_set(key):
+                raise HTTPException(400, f"Add {key} in Settings before live chat.")
+            if not approval_id:
+                amount = chat_estimate_usd(studio, agent, text)
+                remaining = studio.settings.budget_usd - studio.db.spent_usd()
+                if amount > remaining:
+                    raise HTTPException(400, "This chat estimate exceeds the remaining budget.")
+                row = studio.gate.request_spend(
+                    provider=agent["provider"], operation="chat", amount_usd=amount,
+                    note=f"One live chat message with {agent['name']} ({agent['model']}); provisional authorization cap")
+                return {"status": "approval_required", "approval": _approval_view(row)}
+            row = studio.db.get_approval(approval_id)
+            if not row or row["status"] != "granted":
+                raise HTTPException(400, "Approval is not granted")
+        job_id = studio.enqueue_chat(agent["id"], text, live_approval=approval_id)
+        return {"status": "queued", "job_id": job_id}
+
+    # ---- auto agent: the model picks tools itself ----------------------
+    from tmi import auto_agent
+
+    def _auto_job(payload: dict) -> dict:
+        return {"run_id": payload["run_id"], "status": auto_agent.advance(studio, payload["run_id"])["status"]}
+
+    studio.jobs.register("auto_chat", _auto_job)
+
+    def _auto_enqueue(run_id: str) -> str:
+        return studio.jobs.enqueue("auto_chat", {"run_id": run_id}, lane="interactive")
+
+    @app.post("/api/conversations/{conv_id}/auto", status_code=202)
+    def send_auto(conv_id: str, body: dict = Body(...)):
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise HTTPException(400, "Message is empty")
+        from tmi import providers as prov
+        agent = agent_or_active(body.get("agent_id"))
+        conversation(agent["id"], conv_id)
+        live = studio.settings.provider_mode == "live" and not text.startswith("/")
+        direct = live and prov.use_ollama_directly(studio.settings, agent["provider"])
+        if not live or (direct and not prov.ollama_status(studio.settings)["model_installed"]):
+            return send_message(conv_id, body)  # mock mode / slash commands / no brain: classic chat
+        approval_id = str(body.get("approval_id") or "")
+        if not direct:
+            if not approval_id:
+                result = send_message(conv_id, body)  # returns approval_required without queueing
+                if result.get("status") == "approval_required":
+                    return result
+            row = studio.db.get_approval(approval_id)
+            if not row or row["status"] != "granted":
+                raise HTTPException(400, "Approval is not granted")
+        studio.db.select_conversation(agent["id"], conv_id)
+        run = auto_agent.start_run(studio, agent, conv_id, text, "ollama" if direct else approval_id)
+        job_id = _auto_enqueue(run["id"])
+        return {"status": "queued", "run_id": run["id"], "job_id": job_id, "provider": run["provider"]}
+
+    @app.get("/api/auto/runs/{run_id}")
+    def auto_run(run_id: str):
+        run = auto_agent.RUNS.get(run_id)
+        if run is None:
+            raise HTTPException(404, "Unknown or expired run")
+        decision = auto_agent.sync_external(studio, run_id)
+        if decision:
+            auto_agent.resolve(studio, run_id, decision)
+            _auto_enqueue(run_id)
+        return auto_agent.view(run)
+
+    @app.post("/api/auto/runs/{run_id}/cancel")
+    def auto_cancel(run_id: str):
+        try:
+            return auto_agent.cancel(studio, run_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.get("/api/auto/runs/{run_id}/stream")
+    def auto_stream(run_id: str, max_seconds: float = 1800.0):
+        """Server-sent events: step, approval, token, final, error, done (polling stays available)."""
+        import json as _json
+        import time as _time
+
+        from fastapi.responses import StreamingResponse
+
+        if auto_agent.RUNS.get(run_id) is None:
+            raise HTTPException(404, "Unknown or expired run")
+
+        def sse(event: str, data) -> str:
+            return f"event: {event}\ndata: {_json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+        def events():
+            run = auto_agent.RUNS[run_id]
+            sent_tokens, step_sigs, pending_sig = 0, [], ""
+            started = last_beat = _time.monotonic()
+            while True:
+                decision = auto_agent.sync_external(studio, run_id)
+                if decision:
+                    try:
+                        auto_agent.resolve(studio, run_id, decision)
+                        _auto_enqueue(run_id)
+                    except ValueError:
+                        pass
+                tokens = run.get("tokens", [])
+                while sent_tokens < len(tokens):
+                    tok = tokens[sent_tokens]
+                    sent_tokens += 1
+                    yield sse("token", {"turn": tok["turn"], "text": tok["text"]})
+                for i, step in enumerate(list(run["steps"])):
+                    sig = _json.dumps(step, sort_keys=True, default=str)
+                    if i >= len(step_sigs) or step_sigs[i] != sig:
+                        if i < len(step_sigs):
+                            step_sigs[i] = sig
+                        else:
+                            step_sigs.append(sig)
+                        yield sse("step", {"index": i, **step})
+                pending = auto_agent.view(run)["pending"]
+                psig = _json.dumps(pending, sort_keys=True, default=str) if pending else ""
+                if psig != pending_sig:
+                    pending_sig = psig
+                    yield sse("approval", {"pending": pending})
+                status = run["status"]
+                if status in ("done", "cancelled", "error"):
+                    view = auto_agent.view(run)
+                    if status == "error":
+                        yield sse("error", {"error": view["error"], "partial": view["final"]})
+                    else:
+                        yield sse("final", {"final": view["final"], "media": view["media"],
+                                            "notice": view["notice"], "status": status})
+                    yield sse("done", {"status": status})
+                    return
+                now = _time.monotonic()
+                if now - started > max_seconds:
+                    yield sse("done", {"status": status, "timeout": True})
+                    return
+                if now - last_beat > 15:
+                    last_beat = now
+                    yield ": keep-alive\n\n"
+                _time.sleep(0.04)
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/auto/runs/{run_id}/resolve")
+    def auto_resolve(run_id: str, body: dict = Body(...)):
+        decision = str(body.get("decision", ""))
+        if decision not in ("approve", "deny"):
+            raise HTTPException(400, "decision must be approve or deny")
+        try:
+            result = auto_agent.resolve(studio, run_id, decision)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        _auto_enqueue(run_id)
+        return result
+
+    # ---- MCP connectors ---------------------------------------------------
+    from tmi import mcp_client
+
+    def _store_connector_secrets(updates: dict[str, str]) -> None:
+        if not updates:
+            return
+        path = env_path()
+        try:
+            write_env_file(path, updates)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, f"Could not save secret: {type(exc).__name__}")
+        studio.settings = load_settings(studio.settings.project_root, env_file=path,
+                                        data_path=studio.settings.data_dir)
+        studio.gate.settings = studio.settings
+        studio.jobs.secrets = studio.settings.secret_values()
+
+    def _connector_secrets(rec: dict, body: dict) -> dict[str, str]:
+        """Secret values typed in the UI -> MCP_* .env entries; the record keeps only key names."""
+        updates = {}
+        if rec["type"] == "stdio":
+            for var, value in (body.get("secrets") or {}).items():
+                value = str(value or "").strip()
+                if not value:
+                    continue
+                if not mcp_client.ENV_RE.match(str(var)):
+                    raise HTTPException(400, "Bad environment variable name")
+                key = rec.setdefault("env", {}).get(var) or mcp_client.secret_key_for(rec["name"], var)
+                rec["env"][var] = key
+                updates[key] = value
+        else:
+            token = str(body.get("token") or "").strip()
+            if token:
+                rec["token_key"] = rec.get("token_key") or mcp_client.secret_key_for(rec["name"], "TOKEN")
+                updates[rec["token_key"]] = token
+        return updates
+
+    def _connectors_view():
+        return {"connectors": [mcp_client.public(c, studio.settings) for c in mcp_client.load(studio.settings)],
+                "suggestions": [{"intent": k, "label": v[0], "server": v[1]} for k, v in mcp_client.SUGGESTIONS.items()],
+                "policies": list(mcp_client.POLICIES)}
+
+    @app.get("/api/connectors")
+    def connectors_list():
+        return _connectors_view()
+
+    @app.post("/api/connectors")
+    def connectors_add(body: dict = Body(...)):
+        rec = mcp_client.normalize(body)
+        connectors = mcp_client.load(studio.settings)
+        if any(c["name"] == rec["name"] for c in connectors):
+            raise HTTPException(400, "A connector with this name already exists")
+        updates = _connector_secrets(rec, body)
+        _store_connector_secrets(updates)
+        connectors.append(rec)
+        mcp_client.save(studio.settings, connectors)
+        return _connectors_view()
+
+    @app.patch("/api/connectors/{name}")
+    def connectors_update(name: str, body: dict = Body(...)):
+        connectors = mcp_client.load(studio.settings)
+        rec = next((c for c in connectors if c["name"] == name), None)
+        if rec is None:
+            raise HTTPException(404, "Unknown connector")
+        if "enabled" in body:
+            rec["enabled"] = bool(body["enabled"])
+        for tool, pol in (body.get("policies") or {}).items():
+            if pol not in mcp_client.POLICIES:
+                raise HTTPException(400, "policy must be ask, auto or off")
+            rec.setdefault("policies", {})[str(tool)] = pol
+        if body.get("default_policy") in mcp_client.POLICIES:
+            rec["default_policy"] = body["default_policy"]
+        _store_connector_secrets(_connector_secrets(rec, body))
+        mcp_client.save(studio.settings, connectors)
+        mcp_client.MANAGER.drop(studio.settings.data_dir, name)
+        return _connectors_view()
+
+    @app.post("/api/connectors/{name}/test")
+    def connectors_test(name: str):
+        if mcp_client.get(studio.settings, name) is None:
+            raise HTTPException(404, "Unknown connector")
+        try:
+            tools = mcp_client.refresh_tools(studio.settings, name)
+        except mcp_client.MCPError as exc:
+            return {"ok": False, "error": _clean(studio, str(exc)), **_connectors_view()}
+        return {"ok": True, "tools": [{"name": t["name"], "description": _clean(studio, t["description"][:200])}
+                                      for t in tools], **_connectors_view()}
+
+    @app.delete("/api/connectors/{name}")
+    def connectors_remove(name: str):
+        connectors = mcp_client.load(studio.settings)
+        rec = next((c for c in connectors if c["name"] == name), None)
+        if rec is None:
+            raise HTTPException(404, "Unknown connector")
+        mcp_client.MANAGER.drop(studio.settings.data_dir, name)
+        mcp_client.save(studio.settings, [c for c in connectors if c["name"] != name])
+        keys = list((rec.get("env") or {}).values()) + ([rec["token_key"]] if rec.get("token_key") else [])
+        _store_connector_secrets({k: "" for k in keys if k.startswith(mcp_client.secret_key_for(name, ""))})
+        return _connectors_view()
+
+    # ---- code workspace (Cursor-like view) -----------------------------
+    from tmi import code_workspace as cw
+    from tmi.tools import terminal as term
+
+    def _ws_or_400():
+        try:
+            return cw.current()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    def _ws_info(ws):
+        return {"root": str(ws.root), "name": ws.root.name, "auto_accept": ws.auto_accept,
+                "pending": ws.pending(), "recent": cw.recent(studio.settings)}
+
+    @app.get("/api/code/workspace")
+    def code_workspace_info():
+        ws = cw._CURRENT.get("ws")
+        if ws is None:
+            return {"root": None, "recent": cw.recent(studio.settings)}
+        return _ws_info(ws)
+
+    @app.post("/api/code/open")
+    def code_open(body: dict = Body(...)):
+        return _ws_info(cw.open_workspace(str(body.get("root") or ""), studio.settings))
+
+    @app.get("/api/code/tree")
+    def code_tree(path: str = ""):
+        return {"path": path, "entries": _ws_or_400().tree(path)}
+
+    @app.get("/api/code/file")
+    def code_file(path: str):
+        return _ws_or_400().read(path)
+
+    @app.post("/api/code/save")
+    def code_save(body: dict = Body(...)):
+        return _ws_or_400().save(str(body.get("path") or ""), body.get("text"))
+
+    @app.post("/api/code/undo")
+    def code_undo():
+        return _ws_or_400().undo()
+
+    @app.post("/api/code/settings")
+    def code_settings(body: dict = Body(...)):
+        ws = _ws_or_400()
+        if "auto_accept" in body:
+            ws.auto_accept = bool(body["auto_accept"])
+        return _ws_info(ws)
+
+    @app.get("/api/code/edits")
+    def code_edits():
+        return {"edits": _clean(studio, _ws_or_400().pending())}
+
+    @app.post("/api/code/edits/{edit_id}/{decision}")
+    def code_edit_decide(edit_id: str, decision: str):
+        if decision not in ("accept", "reject"):
+            raise HTTPException(404, "Use accept or reject")
+        ws = _ws_or_400()
+        run_id = cw.find_run_for_edit(edit_id)
+        if run_id:  # the agent is paused on this edit: resolve the run, then let it continue
+            auto_agent.resolve(studio, run_id, "approve" if decision == "accept" else "deny")
+            _auto_enqueue(run_id)
+            return {"edit": cw.public_edit(ws._edit(edit_id)), "run_id": run_id}
+        edit = ws.accept(edit_id) if decision == "accept" else ws.reject(edit_id)
+        return {"edit": edit}
+
+    @app.post("/api/code/terminal/propose")
+    def code_term_propose(body: dict = Body(...)):
+        ws = _ws_or_400()
+        rec = term.get_manager(studio).propose(str(body.get("command") or ""), str(body.get("shell") or "powershell"),
+                                               str(ws.root), str(body.get("reason") or "Typed in the Code terminal"))
+        return {"command": term.get_manager(studio)._public(rec)}
+
+    @app.get("/api/code/terminal/{cmd_id}")
+    def code_term_get(cmd_id: str):
+        rec = term.get_manager(studio).records.get(cmd_id)
+        if rec is None:
+            raise HTTPException(404, "Unknown command")
+        return {"command": term.get_manager(studio)._public(rec)}
+
+    @app.post("/api/code/terminal/{cmd_id}/run")
+    def code_term_run(cmd_id: str):
+        import threading
+        mgr = term.get_manager(studio)
+        try:
+            rec = mgr.approve(cmd_id)
+        except (KeyError, ValueError, PermissionError) as exc:
+            raise HTTPException(400, str(exc).strip("'\""))
+        threading.Thread(target=lambda: _safe_run(mgr, cmd_id), daemon=True).start()
+        return {"command": mgr._public(rec), "status": "started"}
+
+    def _safe_run(mgr, cmd_id):
+        try:
+            mgr.run(cmd_id)
+        except Exception as exc:  # noqa: BLE001
+            rec = mgr.records.get(cmd_id)
+            if rec is not None:
+                rec.update(status="done", exit_code=None, stderr=str(exc))
+
+    @app.post("/api/code/terminal/{cmd_id}/deny")
+    def code_term_deny(cmd_id: str):
+        try:
+            return {"command": term.get_manager(studio).deny(cmd_id)}
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post("/api/code/agent", status_code=202)
+    def code_agent(body: dict = Body(...)):
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise HTTPException(400, "Message is empty")
+        _ws_or_400()
+        from tmi import providers as prov
+        agent = agent_or_active(body.get("agent_id"))
+        conv_id = str(body.get("conv_id") or studio.db.active_conversation_id(agent["id"]))
+        conversation(agent["id"], conv_id)
+        if studio.settings.provider_mode != "live":
+            raise HTTPException(400, "The coding agent needs Live mode (or local Ollama) in Settings.")
+        direct = prov.use_ollama_directly(studio.settings, agent["provider"])
+        approval_id = str(body.get("approval_id") or "")
+        if direct and not prov.ollama_status(studio.settings)["model_installed"]:
+            raise HTTPException(400, "No AI brain: add an API key or install an Ollama model in Settings.")
+        if not direct:
+            if not approval_id:
+                result = send_message(conv_id, {**body, "text": text})
+                if result.get("status") == "approval_required":
+                    return result
+            row = studio.db.get_approval(approval_id)
+            if not row or row["status"] != "granted":
+                raise HTTPException(400, "Approval is not granted")
+        run = cw.start_coding_run(studio, agent, conv_id, text, "ollama" if direct else approval_id,
+                                  int(body.get("max_iterations") or cw.DEFAULT_MAX_ITERATIONS))
+        job_id = _auto_enqueue(run["id"])
+        return {"status": "queued", "run_id": run["id"], "job_id": job_id, "provider": run["provider"]}
+
+    @app.post("/api/conversations/{conv_id}/attachments")
+    async def attach(conv_id: str, file: UploadFile = File(...), agent_id: str | None = None):
+        from tmi.chat_files import attach_chat_file
+
+        agent = agent_or_active(agent_id)
+        conversation(agent["id"], conv_id)
+        studio.db.select_conversation(agent["id"], conv_id)
+        name = Path(file.filename or "upload").name
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            with path.open("wb") as handle:
+                shutil.copyfileobj(file.file, handle)
+            item = attach_chat_file(studio, agent["id"], path)
+        return _clean(studio, item)
+
+    # ---- jobs ---------------------------------------------------------
+    @app.get("/api/jobs")
+    def jobs(limit: int = 30):
+        return {"jobs": _clean(studio, studio.db.jobs(min(max(limit, 1), 200)))}
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: str):
+        row = studio.db.get_job(job_id)
+        if not row:
+            raise HTTPException(404, "Unknown job")
+        return _clean(studio, row)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        row = studio.jobs.cancel(job_id)
+        try:
+            from tmi.tools import browser_agent
+            browser_agent.cancel_task(job_id)
+        except ImportError:
+            pass
+        return _clean(studio, row)
+
+    @app.get("/api/jobs/{job_id}/steps")
+    def job_steps(job_id: str):
+        row = studio.db.get_job(job_id)
+        if not row:
+            raise HTTPException(404, "Unknown job")
+        from tmi.tools import browser_agent
+        return {"status": row["status"], "progress_message": _clean(studio, row.get("progress_message") or ""),
+                "steps": _clean(studio, browser_agent.task_log(job_id))}
+
+    @app.post("/api/jobs/{job_id}/retry")
+    def retry_job(job_id: str):
+        return _clean(studio, studio.jobs.retry(job_id))
+
+    # ---- approvals ----------------------------------------------------
+    def _approval_view(row: dict) -> dict:
+        out = dict(row)
+        out["amount_inr"] = round(float(row.get("amount_usd") or 0) * studio.settings.inr_per_usd, 2)
+        return out
+
+    @app.get("/api/approvals")
+    def approvals(status: str | None = "pending"):
+        rows = studio.db.approvals(status=status or None)
+        spent = studio.db.spent_usd()
+        return {"approvals": [_approval_view(r) for r in rows],
+                "budget_usd": studio.settings.budget_usd, "spent_usd": spent,
+                "remaining_usd": round(studio.settings.budget_usd - spent, 4)}
+
+    @app.post("/api/approvals/{approval_id}/approve")
+    def approve(approval_id: str):
+        if not studio.db.get_approval(approval_id):
+            raise HTTPException(404, "Unknown approval")
+        studio.gate.grant(approval_id)
+        return _approval_view(studio.db.get_approval(approval_id))
+
+    @app.post("/api/approvals/{approval_id}/deny")
+    def deny(approval_id: str):
+        if not studio.db.get_approval(approval_id):
+            raise HTTPException(404, "Unknown approval")
+        studio.gate.deny(approval_id)
+        return _approval_view(studio.db.get_approval(approval_id))
+
+    # ---- settings / providers ----------------------------------------
+    def env_path() -> Path:
+        return studio.settings.env_file or settings_env_path(studio.settings.project_root)
+
+    @app.get("/api/settings")
+    def get_settings():
+        view = studio.settings.public_view()
+        view["keys"] = {name: {"set": studio.settings.key_set(name),
+                               "masked": mask(studio.settings.keys.get(name, ""))}
+                        for name in KEY_NAMES}
+        view.pop("keys_present", None)
+        return view
+
+    @app.post("/api/settings")
+    def save_settings(body: dict = Body(...)):
+        updates: dict[str, str] = {}
+        for name, value in (body.get("keys") or {}).items():
+            if name not in KEY_NAMES:
+                raise HTTPException(400, f"Unknown key {name}")
+            value = str(value or "").strip()
+            if value == "" and not body.get("clear_empty"):
+                continue
+            if value == mask(studio.settings.keys.get(name, "")):
+                continue
+            updates[name] = value
+        for name, value in (body.get("settings") or {}).items():
+            if name not in SETTING_FIELDS:
+                raise HTTPException(400, f"Unknown setting {name}")
+            updates[name] = str(value).strip()
+        path = env_path()
+        existing = parse_env_text(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        existing.update(updates)
+        try:
+            write_env_file(path, existing)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, f"Could not save settings: {type(exc).__name__}")
+        studio.settings = load_settings(studio.settings.project_root, env_file=path,
+                                        data_path=studio.settings.data_dir)
+        studio.gate.settings = studio.settings
+        studio.jobs.secrets = studio.settings.secret_values()
+        return {"saved": sorted(updates), **get_settings()}
+
+    @app.get("/api/ollama")
+    def ollama_info(refresh: bool = False):
+        from tmi.providers import ollama_status
+
+        return {**ollama_status(studio.settings, refresh=refresh),
+                "fallback_enabled": studio.settings.ollama_fallback}
+
+    @app.get("/api/providers")
+    def providers():
+        from tmi.integrations import list_integrations
+
+        return {"status": studio.provider_status(),
+                "integrations": _clean(studio, list_integrations(studio.settings, studio.db))}
+
+    # ---- projects & media --------------------------------------------
+    @app.get("/api/projects")
+    def projects():
+        root = studio.settings.data_dir / "episodes"
+        items = []
+        if root.is_dir():
+            for d in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if d.is_dir():
+                    items.append({"id": d.name, "archived": (d / ".archived").exists()})
+        agent = studio.active_agent()
+        return {"projects": items, "active": studio.db.conversation_project(agent["id"])}
+
+    @app.post("/api/projects/{project_id}/open")
+    def open_project(project_id: str):
+        agent = studio.active_agent()
+        studio.db.set_conversation_project(agent["id"], project_id)
+        return {"active": project_id}
+
+    @app.get("/api/media")
+    def media(limit: int = 120):
+        root = studio.settings.data_dir.resolve()
+        found = []
+        for path in root.rglob("*"):
+            if path.suffix.lower() in MEDIA_EXT and path.is_file():
+                found.append(path)
+        found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        out = []
+        for path in found[:max(1, min(limit, 500))]:
+            rel = path.resolve().relative_to(root).as_posix()
+            kind = (mimetypes.guess_type(path.name)[0] or "").split("/")[0]
+            out.append({"path": rel, "name": path.name, "kind": kind,
+                        "size": path.stat().st_size, "url": f"/media/{rel}"})
+        return {"media": out}
+
+    @app.get("/media/{rel_path:path}")
+    def media_file(rel_path: str):
+        root = studio.settings.data_dir.resolve()
+        target = (root / rel_path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            raise HTTPException(404, "Not found")
+        if target.name in {"studio.db", ".env"} or target.suffix.lower() in {".db", ".env", ".log"}:
+            raise HTTPException(404, "Not found")
+        return FileResponse(target)
+
+    # ---- tools --------------------------------------------------------
+    # ---------- mode actions (chat chips) ----------
+    def _paid_step(provider, operation, estimate, approval_id, note):
+        """Return an approval_required response, or None when approval_id is granted."""
+        if studio.settings.provider_mode != "live":
+            raise HTTPException(400, "Switch Settings > Provider mode to live (and add API keys) to run paid tools.")
+        if not approval_id:
+            row = studio.gate.request_spend(provider=provider, operation=operation, amount_usd=estimate, note=note)
+            return {"status": "approval_required", "approval": _approval_view(row)}
+        row = studio.db.get_approval(approval_id)
+        if not row or row["status"] != "granted":
+            raise HTTPException(400, "Approval is not granted")
+        return None
+
+    def _call(name, body):
+        func = TOOL_REGISTRY.get(name)
+        if func is None:
+            raise HTTPException(404, f"Tool '{name}' is not installed")
+        return func(studio, body)
+
+    @app.post("/api/modes/{mode}")
+    def run_mode(mode: str, body: dict = Body(default={})):
+        text = str(body.get("prompt") or "").strip()
+        approval_id = str(body.get("approval_id") or "")
+        if not text:
+            raise HTTPException(400, "Empty request")
+        try:
+            if mode in ("image", "video", "research", "code"):
+                from tmi.tools import capabilities
+                intent = {"code": "code_fix"}.get(mode, mode)
+                skip = mode == "code" and text.lower().startswith(("/workspace", "/test"))
+                cap = None if skip else capabilities.check(text, None, studio.settings, intents=[intent])
+                if cap is not None and not cap["ok"]:
+                    return {"ok": False, "text": cap["message"], "missing": cap["missing"]}
+            if mode == "terminal":
+                shell = "powershell"
+                for prefix, sh in (("cmd:", "cmd"), ("bash:", "bash"), ("ps:", "powershell")):
+                    if text.lower().startswith(prefix):
+                        shell, text = sh, text[len(prefix):].strip()
+                        break
+                rec = _call("terminal_propose", {"command": text, "shell": shell})
+                if not rec.get("ok"):
+                    return {"ok": False, "text": "Error: " + str(rec.get("error"))}
+                return _clean(studio, {"terminal": rec["command"]})
+            if mode == "image":
+                est = _call("image_estimate_cost", {"provider": "openai", "n": 1})["estimated_usd"]
+                gate_resp = _paid_step("openai", "image_generate", est, approval_id, f"Generate 1 image: {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                return _clean(studio, _call("image_generate", {"prompt": text, "approval_id": approval_id}))
+            if mode == "video":
+                est = _call("video_estimate_cost", {"provider": "runway"})["estimated_usd"]
+                gate_resp = _paid_step("runway", "text_to_video", est, approval_id, f"Generate 5s video: {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                return _clean(studio, _call("video_text_to_video", {"prompt": text, "approval_id": approval_id}))
+            from tmi import providers as prov
+            local_llm = prov.use_ollama_directly(studio.settings, "openai")
+            if mode == "research" and local_llm:
+                # Only the search API is paid; the summary uses local Ollama at $0.
+                gate_resp = _paid_step("tavily", "search", 0.02, approval_id,
+                                       f"Web search (summary by local Ollama, free): {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                return _clean(studio, _call("web_answer", {"question": text, "search_approval_id": approval_id,
+                                                          "llm_approval_id": ""}))
+            if mode == "research":
+                gate_resp = _paid_step("research", "web_answer", 0.05, approval_id,
+                                       f"Web search + AI summary with sources: {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                # The user approved the total once; split it into the two gated parts.
+                s_row = studio.gate.request_spend(provider="tavily", operation="search", amount_usd=0.02,
+                                                  note=f"Part of approval {approval_id}")
+                l_row = studio.gate.request_spend(provider="openai", operation="chat", amount_usd=0.03,
+                                                  note=f"Part of approval {approval_id}")
+                studio.gate.grant(s_row["id"])
+                studio.gate.grant(l_row["id"])
+                studio.gate.deny(approval_id)  # parent replaced by its parts; cannot be reused
+                return _clean(studio, _call("web_answer", {"question": text, "search_approval_id": s_row["id"],
+                                                          "llm_approval_id": l_row["id"]}))
+            if mode == "code":
+                if text.lower().startswith("/workspace "):
+                    return _call("code_register_workspace", {"root": text[11:].strip().strip('"')})
+                if text.lower().startswith("/test"):
+                    return _clean(studio, _call("code_run_tests", {"command": text[5:].strip() or "pytest -q"}))
+                if local_llm:
+                    return _clean(studio, _call("code_propose_fix", {"issue_text": text, "approval_id": ""}))
+                gate_resp = _paid_step("openai", "code_propose_fix", 0.05, approval_id, f"Propose a code fix: {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                return _clean(studio, _call("code_propose_fix", {"issue_text": text, "approval_id": approval_id}))
+            if mode == "browser":
+                low = text.lower()
+                # Fast paths: "login site" / "open site" / a bare URL (one token, no further steps).
+                for prefix in ("login ", "log in ", "sign in "):
+                    rest = text[len(prefix):].strip()
+                    if low.startswith(prefix) and rest and len(rest.split()) == 1:
+                        return _clean(studio, _call("browser_login_assist", {"site_url": rest}))
+                target = text
+                for prefix in ("open ", "go to ", "goto "):
+                    if low.startswith(prefix):
+                        target = text[len(prefix):].strip()
+                        break
+                if target and len(target.split()) == 1 and "," not in target and (
+                        target != text or "." in target or "://" in target):
+                    return _clean(studio, _call("browser_open", {"url": target}))
+                # Anything else: a multi-step task run by the LLM browser agent as a background job.
+                from tmi.tools import browser_agent
+                agent = studio.active_agent()
+                max_steps = max(1, min(int(body.get("max_steps") or browser_agent.DEFAULT_MAX_STEPS), 60))
+                cap = browser_agent.task_cap_usd(studio, agent, max_steps)
+                if prov.use_ollama_directly(studio.settings, agent["provider"]):
+                    job_id = browser_agent.enqueue_task(studio, text, "", max_steps=max_steps, agent_id=agent["id"])
+                    return {"status": "queued", "job_id": job_id, "kind": "browser_task", "provider": "ollama"}
+                if studio.settings.provider_mode == "live" and not approval_id:
+                    key = "OPENAI_API_KEY" if agent["provider"] == "openai" else "GEMINI_API_KEY"
+                    if not studio.settings.key_set(key):
+                        raise HTTPException(400, f"Add {key} in Settings before running browser tasks.")
+                    if cap > studio.settings.budget_usd - studio.db.spent_usd():
+                        raise HTTPException(400, "This browser task cap exceeds the remaining budget.")
+                gate_resp = _paid_step(agent["provider"], "browser_task", cap, approval_id,
+                                       f"Browser task (up to {max_steps} AI steps with {agent['name']}): {text[:80]}")
+                if gate_resp:
+                    return gate_resp
+                job_id = browser_agent.enqueue_task(studio, text, approval_id, max_steps=max_steps,
+                                                    agent_id=agent["id"])
+                return {"status": "queued", "job_id": job_id, "kind": "browser_task"}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, redact(str(exc), studio.settings.secret_values()))
+        raise HTTPException(404, f"Unknown mode '{mode}'")
+
+    # ---------- browser user-input handoff (passwords / OTP / CAPTCHA) ----------
+    @app.get("/api/handoff")
+    def handoff_list():
+        try:
+            from tmi.tools import browser_control
+        except Exception:
+            return {"requests": []}
+        return {"requests": browser_control.get_pending_requests()}
+
+    @app.post("/api/handoff/{request_id}")
+    def handoff_submit(request_id: str, body: dict = Body(default={})):
+        from tmi.tools import browser_control
+        if not browser_control.submit_user_input(request_id, str(body.get("value", ""))):
+            raise HTTPException(404, "Request expired or unknown")
+        return {"ok": True}
+
+    @app.post("/api/handoff/{request_id}/cancel")
+    def handoff_cancel(request_id: str):
+        from tmi.tools import browser_control
+        return {"ok": browser_control.cancel_user_input(request_id)}
+
+    @app.get("/api/tools")
+    def tools():
+        return {"tools": sorted(TOOL_REGISTRY), "specs": TOOL_SPECS}
+
+    @app.post("/api/tools/{name}")
+    def run_tool(name: str, body: dict = Body(default={})):
+        func = TOOL_REGISTRY.get(name)
+        if func is None:
+            raise HTTPException(404, f"Tool '{name}' is not installed")
+        try:
+            result = func(studio, body)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, _clean(studio, f"{type(exc).__name__}: {exc}"))
+        return _clean(studio, result if isinstance(result, dict) else {"result": result})
+
+    # ---- static UI ----------------------------------------------------
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app

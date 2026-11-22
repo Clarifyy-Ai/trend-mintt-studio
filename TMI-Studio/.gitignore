@@ -1,0 +1,28 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/episodes/
+data/*.db
+data/*.log
+data/logs/
+output/
+dist/
+build/
+*.egg-info/
+*.zip
+.DS_Store
+
+# Local runtime data, build outputs and test scratch
+data/
+build-*/
+dist-*/
+.pytest-*/
+.smoke-*/
+releases/
+/server.py
+*.spec
+!TMI Studio.spec
+.claude/settings.local.json

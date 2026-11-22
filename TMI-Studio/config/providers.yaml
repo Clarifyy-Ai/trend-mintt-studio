@@ -1,0 +1,12 @@
+llm:
+  openai: {model_env: OPENAI_MODEL, enabled: true}
+  gemini: {model_env: GEMINI_MODEL, enabled: true}
+search:
+  tavily: {enabled: true}
+  serper: {enabled: true}
+historical_images:
+  wikimedia_commons: {enabled: true, commercial_licence_required: true}
+tts:
+  elevenlabs: {model: eleven_v4, voice_id: RoLT1qx7XJRXxWSIG5hS}
+publishing:
+  youtube: {privacy: private, separate_command_only: true}

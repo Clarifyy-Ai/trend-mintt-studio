@@ -1,0 +1,18 @@
+long:
+  width: 1920
+  height: 1080
+  fps: 30
+  codec: libx264
+  profile: high
+  crf: 18
+  pixel_format: yuv420p
+shorts:
+  width: 1080
+  height: 1920
+  duration_min_s: 30
+  duration_max_s: 60
+  logo_right_px: 44
+  logo_y_px: 90
+  cover_crop_top: 285
+  cover_crop_bottom: 1635
+  ui_safe_bottom_y: 1420

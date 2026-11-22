@@ -1,0 +1,11 @@
+currency: INR
+max_episode_budget_inr: 5000
+allow_over_budget: false
+approval_required: true
+require_estimate_before_generation: true
+category_limits_inr:
+  research_llm: 700
+  voice: 800
+  images: 1500
+  video: 1800
+  music_sfx: 400

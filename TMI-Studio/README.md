@@ -1,0 +1,85 @@
+# Trend Mintt Studio
+
+Local desk for a Telugu documentary package: a 10–12 minute 16:9 film, 5–6 vertical shorts, thumbnails, metadata, a QC report, and a cost ledger. The owner chats with agents and can add more. Paid APIs stay closed until an approval and the budget both allow the call.
+
+This copy defaults to **mock** mode. Mock mode does not open a network connection. The Jagannath Temple film it builds is an unverified template: drawings, not photographs, and a tone, not speech.
+
+## Run it
+
+Windows 10/11: install Python 3.11 and FFmpeg, then double-click `setup.bat` and `run_tmi.bat`.
+
+```powershell
+winget install --id Gyan.FFmpeg --exact --source winget
+```
+
+Open a new PowerShell window after winget updates PATH. If the standard `py` launcher is unavailable but `uv` is installed, `setup.bat` uses `uv` with Python 3.11. CLI commands can also go through the Windows launcher:
+
+```bat
+run_tmi.bat doctor
+run_tmi.bat providers
+run_tmi.bat episode run jagannath-temple --topic "Jagannath Temple, Puri" --mode mock --approve-visuals
+```
+
+The mock run is offline and costs nothing. It is a systems test, not publishable content. See `docs/IMPLEMENTATION_STATUS.md` for the exact live-pipeline gaps.
+
+For a new topic, the Episode board can run one approved Tavily or Serper research
+search and save unverified source candidates. This is an early live stage, not a
+complete automatic episode workflow. Review the sources before using their claims.
+
+Linux, from this folder:
+
+```bash
+./setup.sh
+./run_tmi.sh
+```
+
+`run_tmi.bat` and `run_tmi.sh` open the desktop window.
+
+## Commands
+
+```bash
+python -m tmi doctor
+python -m tmi providers
+python -m tmi configure --non-interactive
+python -m tmi agents list
+python -m tmi agents create --name Desk --provider gemini --context notes --prompt "Do not invent sources."
+python -m tmi chat --agent Producer --message "/produce jagannath-temple"
+python -m tmi episode run jagannath-temple --topic "Jagannath Temple, Puri" --mode mock --approve-visuals
+python -m tmi acceptance jagannath-temple
+python -m tmi costs --episode jagannath-temple
+python -m tmi youtube-upload jagannath-temple --privacy private --approval APPROVAL_ID
+```
+
+`youtube-upload` refuses every privacy value except the literal `private`. It is not part of `episode run`.
+
+Chat and rendering use two job lanes. `/produce` queues the film and returns. It does not wait for FFmpeg.
+
+The Agent chat can also attach a local video and run real versioned edits from
+plain language: remove a time range, trim the start, shorten to a duration,
+resize, change speed, or extract audio. A production job renders the edit and
+validates the output before posting its path back in chat. Other editing
+requests are reported as unsupported. See `docs/MASTER_PROMPT_GAP_AUDIT.md`.
+
+## Secrets
+
+Keys live only in `.env`, written by `tmi configure` or the Settings page. `.env` is gitignored. Logs and the window mask values. `.env.example` has empty fields.
+
+## Docs
+
+- [English guide](docs/USER_GUIDE.en.md)
+- [Telugu guide](docs/USER_GUIDE.te.md)
+- [API setup](docs/API_SETUP.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Acceptance](docs/ACCEPTANCE.md)
+
+## Tests
+
+On Windows, run `test_windows.bat` from this folder. It runs the complete suite
+with the Tkinter GUI tests in separate Python processes because this Windows
+Tcl/Tk installation has intermittently crashed when those tests share the long
+core-suite process. A failing group returns a nonzero exit code.
+
+On Linux, run `python -m pytest -q` from the environment created by `setup.sh`.
+
+Tests use mock providers and fake HTTP transports. They do not call OpenAI, Gemini, ElevenLabs, or YouTube.

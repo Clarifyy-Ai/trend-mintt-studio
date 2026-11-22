@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trend Mintt Studio</title>
+<link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/brand/favicon.ico">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <img class="logo-img" src="/static/brand/logo.png" alt="Trend Mintt">
+      <div class="brand-text"><strong>Trend Mintt</strong><span>Studio</span></div>
+      <button class="icon-btn only-mobile" id="closeSidebar" title="Close">&#x2715;</button>
+    </div>
+    <button class="btn primary wide" id="newChat">+ New chat</button>
+    <input class="search" id="convSearch" placeholder="Search chats" autocomplete="off">
+    <div class="section-label">Chats</div>
+    <ul class="conv-list" id="convList"></ul>
+    <div class="section-label">Projects</div>
+    <ul class="conv-list projects" id="projectList"></ul>
+    <div class="side-footer">
+      <select id="agentSelect" class="select" title="Agent"></select>
+      <div class="side-actions">
+        <button class="icon-btn" id="openCode" title="Code workspace">&lt;/&gt;</button>
+        <button class="icon-btn" id="openMedia" title="Media gallery">&#9638;</button>
+        <button class="icon-btn" id="openJobs" title="Jobs">&#8635;<span class="badge" id="jobBadge" hidden></span></button>
+        <button class="icon-btn" id="openSettings" title="Settings">&#9881;</button>
+        <button class="icon-btn" id="themeToggle" title="Toggle theme">&#9680;</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn only-mobile" id="openSidebar" title="Menu">&#9776;</button>
+      <div class="title" id="convTitle">New conversation</div>
+      <div class="mode-pill" id="modePill"></div>
+    </header>
+
+    <section class="chat" id="chat">
+      <div class="empty" id="empty">
+        <img class="hero-logo-img" src="/static/brand/logo.png" alt="Trend Mintt">
+        <h1>What are we making today?</h1>
+        <p>Chat, generate images and video, write code, or research a topic.</p>
+        <div class="suggestions" id="suggestions"></div>
+      </div>
+      <div class="messages" id="messages"></div>
+    </section>
+
+    <div class="approvals" id="approvals"></div>
+
+    <footer class="composer-wrap">
+      <div class="modes" id="modes"></div>
+      <div class="attachments" id="attachList"></div>
+      <form class="composer" id="composer">
+        <label class="icon-btn attach" title="Attach file">&#128206;<input type="file" id="fileInput" hidden></label>
+        <textarea id="input" rows="1" placeholder="Message Trend Mintt..."></textarea>
+        <button class="send" id="sendBtn" type="submit" title="Send">&#8593;</button>
+      </form>
+      <div class="hint">Paid calls always ask for approval first. Enter to send, Shift+Enter for a new line.</div>
+    </footer>
+  </main>
+
+  <section class="code-view" id="codeView" hidden>
+    <div class="cw-top">
+      <strong class="cw-name" id="cwName">Code</strong>
+      <input class="search cw-path" id="cwPath" list="cwRecent" placeholder="Folder path, e.g. C:\Users\me\project" autocomplete="off">
+      <datalist id="cwRecent"></datalist>
+      <button class="btn small primary" id="cwOpen">Open</button>
+      <button class="btn small" id="cwRefresh" title="Reload tree">&#8635;</button>
+      <button class="btn small" id="cwUndo" title="Undo last save / accepted edit">Undo</button>
+      <label class="cw-check"><input type="checkbox" id="cwAuto"> Auto-accept edits</label>
+    </div>
+    <div class="cw-body">
+      <nav class="cw-tree"><ul id="cwTree"><li class="muted">Open a folder to browse files.</li></ul></nav>
+      <div class="cw-center">
+        <div class="cw-tabs" id="cwTabs"></div>
+        <div class="cw-editor-area">
+          <div class="cw-empty muted" id="cwEmpty">Select a file. Ctrl+S saves. AI changes appear under "Changes".</div>
+          <div class="cw-editor" id="cwEditorWrap" hidden>
+            <pre class="cw-lines" id="cwLines"></pre>
+            <div class="cw-code"><pre class="cw-hl" id="cwHl" aria-hidden="true"></pre><textarea id="cwText" spellcheck="false" wrap="off"></textarea></div>
+          </div>
+          <div class="cw-diff" id="cwDiff" hidden></div>
+        </div>
+        <div class="cw-status muted" id="cwStatus"></div>
+        <div class="cw-term">
+          <div class="cw-term-out" id="cwTermOut"></div>
+          <form class="cw-term-form" id="cwTermForm">
+            <select id="cwShell" class="select small"><option>powershell</option><option>cmd</option><option>bash</option></select>
+            <input id="cwTermIn" placeholder="Command (proposed with a risk badge; you press Run)" autocomplete="off">
+            <button class="btn small">Propose</button>
+          </form>
+        </div>
+      </div>
+      <aside class="cw-ai">
+        <div class="cw-ai-head"><strong>AI agent</strong><label class="muted small">max test runs <input id="cwIters" type="number" min="1" max="20" value="5"></label></div>
+        <div class="cw-ai-log" id="cwAiLog"></div>
+        <form class="cw-ai-form" id="cwAiForm"><textarea id="cwAiIn" rows="3" placeholder="Describe a change or bug. The agent plans, edits, runs tests and fixes..."></textarea><button class="btn small primary">Run</button></form>
+      </aside>
+    </div>
+  </section>
+
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <header class="drawer-head"><h2 id="drawerTitle"></h2><button class="icon-btn" id="closeDrawer">&#x2715;</button></header>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+  <div class="toast" id="toast"></div>
+</div>
+<script src="/static/app.js"></script>
+<script src="/static/code.js"></script>
+</body>
+</html>

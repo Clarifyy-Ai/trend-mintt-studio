@@ -1,0 +1,11 @@
+# Reviewed episode preparation
+
+For a new topic, run `python -m tmi episode create --id EP002 --topic "Your topic"`. Place `owner_input.json` in `data/episodes/EP002/`, then run `python -m tmi episode run EP002 --topic "Your topic" --mode mock` (or resume it). This offline route validates records and writes research, script, fact-check, and scene-plan artifacts. It does not contact APIs or invent missing material.
+
+The JSON object accepts `title`, `discovered_count`, `sources`, `claims`, `script_sections`, `scenes`, and `licence_ids`. Source fields are `source_id`, `title`, `organisation`, `url`, `accessed_at`, `source_type`, `passage`, `limitations`, and the independently established `retrieved`, `reviewed`, `verified` booleans. Claim fields are `claim_id`, `text`, `label`, `source_ids`, `limitations`, `resolved`. Script sections use `name`, `telugu_text`, `claim_ids`, `direction`. Scenes use the 18 fields documented in `pipeline/scenes/stage.py`.
+
+The run stops at research until 30 reviewed sources and resolved claims are supplied. Content grants for `research`, `script`, `factcheck`, and `scenes` advance the matching checkpoints only after their validation passes. The final assets checkpoint remains blocked until licensed media and narration are integrated. `publish_ready` remains false.
+
+To render supplied media, add `production_manifest.json` in the same episode folder. Its `shots` array must match approved scene IDs in order. Each shot needs `scene_id`, a relative `image` path inside the episode folder, `source_id`, `licence_id`, `licence`, and matching `asset_type`. Add `narration` with relative `file`, `source`, and `licence`; `timing_kind: "provider_alignment"`; `subtitle_cues` with `start_s`, `end_s`, `text`; `shorts` with `title`, `start_s`, `duration_s`, `context_checked`, its own `shots` (each with relative `image`, `duration_s`, `source_id`, `licence_id`, `licence`, `asset_type`), own attributed `narration`, and own `subtitle_cues`; and `title`. Grant `assets`, `voice`, then `render` after review. Rendering writes `reviewed_package/`, still marked not publish-ready pending final QC. The media renderer requires RAQM and validates 10–12 minutes and 5–6 standalone Shorts.
+
+Do not mark a source verified merely because a URL exists. `owner_input.json` is an attestable input ledger, not an automated fact checker.

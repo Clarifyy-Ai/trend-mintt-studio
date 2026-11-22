@@ -1,0 +1,12 @@
+target_sources_min: 30
+target_sources_max: 40
+major_claim_independent_sources: 3
+wikipedia_as_sole_source: false
+prefer_primary_sources: true
+evidence_labels:
+  - VERIFIED FACT
+  - HISTORICAL ACCOUNT
+  - SCIENTIFIC THEORY
+  - LEGEND
+  - UNCONFIRMED CLAIM
+  - STILL UNKNOWN

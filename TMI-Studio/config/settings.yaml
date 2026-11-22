@@ -1,0 +1,7 @@
+app_name: Trend Mintt Studio
+language: te
+timezone: Asia/Calcutta
+provider_mode: mock
+data_dir: data
+logs_dir: logs
+cache_dir: cache

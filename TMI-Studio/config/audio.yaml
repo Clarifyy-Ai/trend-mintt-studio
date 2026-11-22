@@ -1,0 +1,5 @@
+sample_rate: 48000
+channels: 2
+integrated_lufs: -14
+true_peak_dbtp: -1.5
+duck_music_under_narration: true

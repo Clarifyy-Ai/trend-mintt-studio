@@ -1,0 +1,1 @@
+Create cinematic documentary visuals without embedded text, watermarks, logos, fake documents, or misleading historical presentation. Label reconstructions as AI-generated and never present them as authentic photographs.

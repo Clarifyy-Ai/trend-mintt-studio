@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tmi-web",
+      "runtimeExecutable": ".venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-c", "import uvicorn; from tmi.web.server import create_app; uvicorn.run(create_app(), host='127.0.0.1', port=8765)"],
+      "port": 8765
+    }
+  ]
+}

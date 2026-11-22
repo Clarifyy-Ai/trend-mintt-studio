@@ -1,0 +1,8 @@
+provider: elevenlabs
+voice_name: Bharadwaj - Profound Telugu Mythology
+voice_id: RoLT1qx7XJRXxWSIG5hS
+model_id: eleven_v4
+language_code: te
+playback_speed: 1.05
+require_preview_seconds: 30
+require_preview_approval: true
