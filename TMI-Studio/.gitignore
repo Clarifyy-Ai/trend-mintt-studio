@@ -27,3 +27,6 @@ releases/
 !TMI Studio.spec
 .claude/settings.local.json
 /build-web.log
+dist-web-complete/
+dist-web/
+build-web/

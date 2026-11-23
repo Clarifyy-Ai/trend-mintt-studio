@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 from tmi.errors import RenderError
 from tmi.paths import brand_logo, font_bold, font_latin, font_latin_bold, font_regular
 from tmi.redact import redact
+from tmi.encoders import encoder_args, is_gpu, run_with_fallback
 from tmi.media import atomic_output_path, promote_validated
 
 FPS = 8
@@ -28,6 +29,25 @@ def run_ffmpeg(cmd: list[str]) -> None:
     if completed.returncode != 0:
         err = completed.stderr.decode("utf-8", errors="replace")[-1200:]
         raise RenderError(redact(err or f"ffmpeg exited {completed.returncode}"))
+
+
+_STILL_CPU_ARGS = ["-c:v", "libx264", "-preset", "medium", "-tune", "stillimage",
+                   "-profile:v", "high", "-crf", "18", "-pix_fmt", "yuv420p"]
+
+
+def _encode_with_fallback(template: list[str], profile: str = "youtube_1080p") -> None:
+    """Fill the __VIDEO_ENCODER__ slot; GPU when proven available, CPU retry on failure.
+
+    The CPU path keeps the historic libx264 still-image settings byte-identical.
+    """
+    def build(args: list[str]) -> list[str]:
+        chosen = _STILL_CPU_ARGS if not is_gpu(args) else args
+        out: list[str] = []
+        for item in template:
+            out.extend(chosen if item == "__VIDEO_ENCODER__" else [item])
+        return out
+
+    run_with_fallback(build, profile, run_ffmpeg)
 
 
 def probe(path: Path) -> dict:
@@ -241,7 +261,7 @@ def encode_still(
 ) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps}"
-    run_ffmpeg(
+    _encode_with_fallback(
         [
             "ffmpeg",
             "-y",
@@ -271,18 +291,7 @@ def encode_still(
             "[v]",
             "-map",
             "[a]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-tune",
-            "stillimage",
-            "-profile:v",
-            "high",
-            "-crf",
-            "18",
-            "-pix_fmt",
-            "yuv420p",
+            "__VIDEO_ENCODER__",
             "-c:a",
             "aac",
             "-b:a",
@@ -349,14 +358,7 @@ def concat_copy(segments: list[Path], dest: Path, work: Path) -> None:
         run_ffmpeg(
             [
                 *shared,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "32",
-                "-pix_fmt",
-                "yuv420p",
+                *encoder_args("fast_concat"),
                 "-c:a",
                 "aac",
                 "-b:a",

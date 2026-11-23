@@ -302,6 +302,24 @@ def _execute(command: list[str], *, cwd: Path | None = None) -> None:
         raise RenderError(result.stderr.decode("utf-8", errors="replace")[-1500:] or "FFmpeg edit failed")
 
 
+def _execute_encoded(command: list[str], *, cwd: Path | None = None,
+                     profile: str = "youtube_1080p") -> None:
+    """Run a command whose __VIDEO_ENCODER__ slot takes encoder_args(); GPU->CPU retry once."""
+    from tmi.encoders import run_with_fallback
+
+    if "__VIDEO_ENCODER__" not in command:
+        _execute(command, cwd=cwd)
+        return
+
+    def build(args: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in command:
+            out.extend(args if item == "__VIDEO_ENCODER__" else [item])
+        return out
+
+    run_with_fallback(build, profile, lambda cmd: _execute(cmd, cwd=cwd))
+
+
 def _run_split(ctx, payload: dict, project: dict, project_file: Path,
                source: Path, info: dict, versions: Path) -> dict:
     """Produce and validate both halves before recording a split version."""
@@ -321,12 +339,11 @@ def _run_split(ctx, payload: dict, project: dict, project_file: Path,
             command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                        "-ss", f"{offset:.3f}", "-i", str(source),
                        "-t", f"{length:.3f}", "-map", "0:v:0", "-map", "0:a:0?",
-                       "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-                       "-pix_fmt", "yuv420p"]
+                       "__VIDEO_ENCODER__"]
             if info["has_audio"]:
                 command += ["-c:a", "aac", "-b:a", "192k"]
             command += ["-movflags", "+faststart", str(draft)]
-            _execute(command)
+            _execute_encoded(command)
             reports.append(validate_video(draft, expected_duration_s=length,
                                           expected_width=info["width"],
                                           expected_height=info["height"],
@@ -526,12 +543,12 @@ def run_edit_job(ctx, payload: dict) -> dict:
         raise ValueError("Unsupported edit operation")
     if operation != "extract_audio":
         command += ["-map", "0:v:0", "-map", "0:a:0?"] if operation not in ("remove_range", "merge") and not composite else []
-        command += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+        command += ["__VIDEO_ENCODER__"]
         if has_audio:
             command += ["-c:a", "aac", "-b:a", "192k"]
         command += ["-movflags", "+faststart", str(temporary)]
     try:
-        _execute(command, cwd=versions if composite else None)
+        _execute_encoded(command, cwd=versions if composite else None)
         if operation == "extract_audio":
             check = probe(temporary)
             if not check["has_audio"] or check["duration"] <= 0:
