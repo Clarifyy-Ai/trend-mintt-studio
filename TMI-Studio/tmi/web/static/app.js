@@ -370,7 +370,7 @@
     const bubble = $(".bubble", el);
     if (r.terminal) { terminalCard(bubble, r.terminal); scrollDown(); return; }
     const textOut = r.diff ? "```diff\n" + r.diff + "\n```" : r.error ? "Error: " + r.error : r.text || r.reply || r.content || r.summary || r.answer || r.message || "";
-    const media = [].concat(r.url || [], r.urls || [], r.media || [], r.paths || [], r.path || [], r.files || [])
+    const media = [].concat(r.url || [], r.urls || r.paths || [], r.media || [], r.path || [], r.files || [])
       .map((m) => (typeof m === "string" ? m : m.url || m.path || "")).filter(Boolean)
       .map((p) => (/^(https?:|\/)/.test(p) ? p : "/media/" + p.replace(/\\/g, "/")));
     if (textOut) await typeOut(bubble, textOut);
@@ -599,18 +599,39 @@
         $("#keysForm").onsubmit = async (e) => {
           e.preventDefault(); const fd = new FormData(e.target); const keys = {}; const settings = {};
           for (const [k, v] of fd.entries()) { if (k.startsWith("TMI_")) settings[k] = v; else if (v.trim()) keys[k] = v.trim(); }
-          try { const r = await api("/api/settings", { method: "POST", body: { keys, settings } }); toast("Saved " + (r.saved.length ? r.saved.length + " value(s)" : "")); updateModePill(r.provider_mode); openSettings("keys"); }
+          try { const r = await api("/api/settings", { method: "POST", body: { keys, settings } }); toast("Saved " + (r.saved.length ? r.saved.length + " value(s)" : "")); updateModePill(r.provider_mode); if (keys.OPENAI_API_KEY) { await openSettings("providers"); $("#imageModelCheck")?.click(); } else openSettings("keys"); }
           catch (err) { toast(err.message, true); }
         };
       } else if (tab === "providers") {
         const d = await api("/api/providers");
+        const s = await api("/api/settings");
         const o = await api("/api/ollama?refresh=true").catch(() => null);
+        const imageCard = `<div class="card"><b>OpenAI image generation and editing</b>
+          <p class="muted">Current model: ${esc(s.models.openai_image || "not selected")}. Check the saved key, then choose a listed image model. This free check does not generate an image or confirm generation access.</p>
+          <div class="row"><button class="btn small" id="imageModelCheck">Check image models</button><span class="muted" id="imageModelStatus"></span></div>
+          <div class="field"><label>Image model</label><select class="select" id="imageModelPick" disabled><option>${esc(s.models.openai_image || "")}</option></select></div>
+          <button class="btn small primary" id="imageModelSave" disabled>Save image model</button></div>`;
         const ollamaCard = o ? `<div class="card"><div class="row"><div class="grow"><b>Local AI (Ollama)</b> <span class="muted">free fallback · ${esc(o.url || "")}</span></div><span class="status ${o.running ? "connected" : ""}">${o.running ? "running" : "not running"}</span></div>
           <div class="muted" style="margin-top:6px">${esc(o.detail || "")}${o.running ? "" : " Install: winget install Ollama.Ollama, then ollama pull qwen2.5:7b"}</div>
           <form id="ollamaForm"><div class="field"><label><input type="checkbox" name="TMI_OLLAMA_FALLBACK" ${o.fallback_enabled ? "checked" : ""}> Fallback to local Ollama when no cloud key is set or OpenAI/Gemini fails (free, no approval)</label></div>
           <div class="field"><label>Ollama model</label><select name="TMI_OLLAMA_MODEL" class="select">${[...new Set([o.model, ...(o.models || [])])].filter(Boolean).map((m) => `<option value="${esc(m)}" ${m === o.model ? "selected" : ""}>${esc(m)}${(o.models || []).includes(m) ? "" : " (not installed)"}</option>`).join("")}</select></div>
           <button class="btn primary" type="submit">Save</button></form></div>` : "";
-        $("#drawerBody").innerHTML = tabs + ollamaCard + d.integrations.filter((p) => !(o && p.provider_id === "ollama")).map((p) => `<div class="card"><div class="row"><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${esc(p.category)}</span><div class="muted">${esc((p.capabilities || []).join(", "))}</div></div><span class="status ${esc(p.status)}">${esc(String(p.status).replace(/_/g, " "))}</span></div>${p.detail ? `<div class="muted" style="margin-top:6px">${esc(p.detail)}</div>` : ""}</div>`).join("");
+        $("#drawerBody").innerHTML = tabs + imageCard + ollamaCard + d.integrations.filter((p) => !(o && p.provider_id === "ollama")).map((p) => `<div class="card"><div class="row"><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${esc(p.category)}</span><div class="muted">${esc((p.capabilities || []).join(", "))}</div></div><span class="status ${esc(p.status)}">${esc(String(p.status).replace(/_/g, " "))}</span></div>${p.detail ? `<div class="muted" style="margin-top:6px">${esc(p.detail)}</div>` : ""}</div>`).join("");
+        $("#imageModelCheck").onclick = async () => {
+          const status = $("#imageModelStatus"), pick = $("#imageModelPick"), save = $("#imageModelSave");
+          status.textContent = "Checking...";
+          try {
+            const r = await api("/api/settings/openai-image-models", { method: "POST" });
+            status.textContent = r.connected ? (r.models.length ? "Models listed; generation untested." : "Key connected, but no supported image model was listed.") : r.detail;
+            pick.innerHTML = r.models.map((m) => `<option value="${esc(m)}" ${m === r.selected_model ? "selected" : ""}>${esc(m)}</option>`).join("");
+            pick.disabled = save.disabled = !r.models.length;
+            if (r.models.length && !r.models.includes(r.selected_model)) pick.value = r.models.includes("gpt-image-2.5-flare") ? "gpt-image-2.5-flare" : r.models[0];
+          } catch (err) { status.textContent = err.message; }
+        };
+        $("#imageModelSave").onclick = async () => {
+          try { await api("/api/settings", { method: "POST", body: { keys: {}, settings: { TMI_OPENAI_IMAGE_MODEL: $("#imageModelPick").value } } }); toast("Image model saved"); openSettings("providers"); }
+          catch (err) { toast(err.message, true); }
+        };
         if ($("#ollamaForm")) $("#ollamaForm").onsubmit = async (e) => {
           e.preventDefault(); const f = e.target;
           const settings = { TMI_OLLAMA_FALLBACK: f.TMI_OLLAMA_FALLBACK.checked ? "1" : "0", TMI_OLLAMA_MODEL: f.TMI_OLLAMA_MODEL.value };

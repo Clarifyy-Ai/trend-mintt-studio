@@ -70,7 +70,8 @@ def check_provider(settings, transport, provider: str) -> dict:
         result["voice_id"] = voice
         result["voice_available"] = voice_ok
         result["ready_for_preview"] = result["model_available"] and voice_ok
-        result["detail"] = "Model and voice available." if result["ready_for_preview"] else "Connection works; selected model or voice is unavailable."
+        result["detail"] = ("Model and voice listed; generation untested." if result["ready_for_preview"]
+                            else "Connection works; selected model or voice is unavailable.")
         return result
     except Exception:
         return {"provider": provider, "status": "connection_error", "connected": False,
@@ -84,5 +85,6 @@ def _failure(provider: str, status: int) -> dict:
 
 def _success(provider: str, selected: str, available: bool) -> dict:
     return {"provider": provider, "status": "connected", "connected": True,
-            "selected_model": selected, "model_available": available,
-            "detail": "Selected model available." if available else "Connected; selected model was not in this account's model list."}
+            "selected_model": selected, "model_available": available, "generation_verified": False,
+            "detail": "Selected model listed; generation untested." if available
+                      else "Connected; selected model was not in this account's model list."}

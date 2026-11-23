@@ -18,3 +18,25 @@ The combined focused image/video/voice/safety test selection passed **45 tests**
 OpenAI, Gemini, ElevenLabs, Tavily, Serper, Runway and Kling need owner-account connection and smallest practical live-operation tests, each after a displayed cost and approval. Browser and MCP accounts also need separate controlled acceptance. Model IDs and account availability must be taken from current connection checks, not inferred from defaults. No real usage or invoice amount was recorded in this pass.
 
 Ollama vision selection in `tmi/tools/vision.py` currently recognizes candidate model names from `/api/tags`. It does not yet inspect `/api/show` capability metadata, so a name match is not proof of vision support. Keep that path marked **IMPLEMENTED_UNVERIFIED** until capability inspection and a real local image test pass.
+
+## Owner-authorized OpenAI live smoke — 2026-11-23
+
+The owner asked for one low-cost live text test after adding credits. The saved
+OpenAI key was read from the local `.env` and never printed or changed. A
+read-only model lookup returned HTTP 200 for `gpt-4.1-nano`, but a generation
+attempt returned HTTP 404 with a deprecation message. The app's first attempt
+was blocked by its own incorrect default-model estimate before any request.
+The connection diagnostic now labels model-list results as listed with
+generation untested, because that GET response did not predict this failure.
+
+After adding model-specific text pricing and an explicit output-token limit to
+`providers.openai_chat`, one `gpt-6-luna` Chat Completions call with
+`reasoning_effort=none` and a 32-token output cap succeeded. It returned the
+requested `TMI connection OK`. Usage: 13 input tokens, 7 output tokens. The
+isolated TMI ledger recorded **US$0.0000048**. Approval cap: US$0.01. This
+proves this key and the backend text path for one short request; it does not
+verify the full web UI, other models, image generation, or other providers.
+
+Official model references checked on this date:
+`https://developers.openai.com/api/docs/models/gpt-6-luna` and
+`https://developers.openai.com/api/docs/pricing`.

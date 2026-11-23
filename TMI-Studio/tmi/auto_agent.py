@@ -975,7 +975,8 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
     provider = run["provider"]
     if provider == "openai":
         size = json.dumps(run["transcript"]) + json.dumps([t.schema() for t in tools])
-        estimate = max(0.02, openai_estimate_usd(rough_tokens(size), 400))
+        floor = 0.0002 if agent["model"] == "gpt-6-luna" else 0.02
+        estimate = max(floor, openai_estimate_usd(rough_tokens(size), 400, agent["model"]))
     else:
         estimate = 0.05
     try:
@@ -992,7 +993,8 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
         return studio.gate.run_free(provider="ollama", operation="chat", call=lambda: call("ollama"))
     usage = result.get("usage") or {}
     if provider == "openai" and "prompt_tokens" in usage:
-        run["used_usd"] += openai_estimate_usd(int(usage["prompt_tokens"]), int(usage.get("completion_tokens", 0)))
+        run["used_usd"] += openai_estimate_usd(int(usage["prompt_tokens"]),
+                                               int(usage.get("completion_tokens", 0)), agent["model"])
     else:
         run["used_usd"] += estimate
     return result

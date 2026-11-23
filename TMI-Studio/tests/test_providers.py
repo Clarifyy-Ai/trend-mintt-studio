@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from tmi.catalog import PROVIDERS, VERIFIED_ON
+from tmi.catalog import PROVIDERS, VERIFIED_ON, openai_estimate_usd
 from tmi.http_client import HttpResponse
 from tmi.paths import project_root
 from tmi.providers import (
@@ -111,6 +111,31 @@ def test_openai_and_gemini_shapes(tmp_path):
     assert "gemini-3.8-flash:generateContent" in seen["url"]
     assert gem["text"] == "ముసాయిదా"
     desk.close()
+
+
+def test_low_cost_chat_price_and_output_cap(tmp_path):
+    from tmi.providers import openai_chat
+
+    desk = live(tmp_path, OPENAI_API_KEY="sk-testsecret1234")
+    seen = {}
+
+    def transport(method, url, headers, body, timeout):
+        seen.update(json.loads(body))
+        return HttpResponse(200, {}, json.dumps({"choices": [{"message": {"content": "OK"}}],
+                                                  "usage": {"prompt_tokens": 20, "completion_tokens": 3}}).encode())
+
+    try:
+        approval = grant(desk, "openai", "chat", amount=0.01)
+        result = openai_chat(desk.settings, desk.gate, transport,
+                             messages=[{"role": "user", "content": "Say OK"}],
+                             model="gpt-6-luna", approval_id=approval, max_output_tokens=16,
+                             reasoning_effort="none")
+        assert seen["model"] == "gpt-6-luna" and seen["max_completion_tokens"] == 16
+        assert seen["reasoning_effort"] == "none"
+        assert result["actual_usd"] == pytest.approx(openai_estimate_usd(20, 3, "gpt-6-luna"))
+        assert result["actual_usd"] < 0.00001
+    finally:
+        desk.close()
 
 
 def test_eleven_timestamps_path(tmp_path):

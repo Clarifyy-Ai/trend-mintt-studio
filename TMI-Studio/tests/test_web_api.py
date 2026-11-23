@@ -1,9 +1,13 @@
 """Web API smoke tests: temp data dir, mock mode, no network."""
 
+import base64
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from tmi.studio import Studio
+from tmi.http_client import HttpResponse
 from tmi.web import server
 
 
@@ -84,6 +88,47 @@ def test_settings_never_return_key_values(client, tmp_path):
     assert secret in (tmp_path / ".env").read_text(encoding="utf-8")
     assert secret not in client.get("/api/providers").text
     assert client.post("/api/settings", json={"keys": {"BOGUS": "x"}}).status_code == 400
+
+
+def test_openai_image_model_check_and_save(client, tmp_path):
+    client.post("/api/settings", json={"keys": {"OPENAI_API_KEY": "sk-local-test"}})
+
+    def transport(method, url, headers, body, timeout):
+        assert method == "GET" and body is None and url.endswith("/v1/models")
+        return HttpResponse(200, {}, json.dumps({"data": [
+            {"id": "gpt-image-1"}, {"id": "gpt-image-2.5-flare"},
+            {"id": "gpt-image-2.6-sunburst"}, {"id": "gpt-6-luna"}]}).encode())
+
+    client.studio.transport = transport
+    models = client.post("/api/settings/openai-image-models").json()
+    assert models["connected"] and not models["generation_verified"]
+    assert models["models"] == ["gpt-image-2.5-flare", "gpt-image-2.6-sunburst"]
+    saved = client.post("/api/settings", json={"settings": {"TMI_OPENAI_IMAGE_MODEL": "gpt-image-2.6-sunburst"}})
+    assert saved.status_code == 200 and saved.json()["models"]["openai_image"] == "gpt-image-2.6-sunburst"
+    assert "TMI_OPENAI_IMAGE_MODEL=gpt-image-2.6-sunburst" in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert client.post("/api/settings", json={"settings": {"TMI_OPENAI_IMAGE_MODEL": "gpt-image-1"}}).status_code == 400
+
+
+def test_image_mode_approval_to_viewable_media(client):
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    calls = []
+
+    def transport(method, url, headers, body, timeout):
+        calls.append((method, url, json.loads(body)))
+        return HttpResponse(200, {}, json.dumps({"data": [{"b64_json": base64.b64encode(png).decode()}]}).encode())
+
+    client.post("/api/settings", json={"keys": {"OPENAI_API_KEY": "sk-local-test"},
+                                       "settings": {"TMI_PROVIDER_MODE": "live"}})
+    client.studio.transport = transport
+    first = client.post("/api/modes/image", json={"prompt": "a temple"}).json()
+    assert first["status"] == "approval_required"
+    assert calls == []
+    approval_id = first["approval"]["id"]
+    client.post(f"/api/approvals/{approval_id}/approve")
+    second = client.post("/api/modes/image", json={"prompt": "a temple", "approval_id": approval_id}).json()
+    assert second["urls"] and second["urls"][0].startswith("/media/media/images/")
+    assert client.get(second["urls"][0]).content == png
+    assert calls[0][0] == "POST" and calls[0][2]["model"] == "gpt-image-2.5-flare"
 
 
 def test_media_restricted_to_data_dir(client, tmp_path):

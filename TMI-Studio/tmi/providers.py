@@ -44,14 +44,24 @@ def _estimate(settings: Settings, name: str) -> float:
 
 
 def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model: str, approval_id: str,
-                episode_id: str = "", operation: str = "chat") -> dict:
+                episode_id: str = "", operation: str = "chat", max_output_tokens: int | None = None,
+                reasoning_effort: str | None = None) -> dict:
     _require_live(settings)
     _key(settings, "OPENAI_API_KEY")
     spec = PROVIDERS["openai_chat"]
     model = model or spec["model"]
     prompt = "\n".join(item.get("content", "") for item in messages)
-    estimate = openai_estimate_usd(rough_tokens(prompt), 400)
+    if max_output_tokens is not None and not 1 <= int(max_output_tokens) <= 4096:
+        raise ValueError("max_output_tokens must be between 1 and 4096")
+    output_cap = int(max_output_tokens) if max_output_tokens is not None else 400
+    estimate = openai_estimate_usd(rough_tokens(prompt), output_cap, model)
     body = {"model": model, "messages": messages}
+    if max_output_tokens is not None:
+        body["max_completion_tokens"] = output_cap
+    if reasoning_effort is not None:
+        if reasoning_effort not in {"none", "low", "medium", "high"}:
+            raise ValueError("Unsupported reasoning_effort")
+        body["reasoning_effort"] = reasoning_effort
 
     def call():
         headers = {
@@ -68,7 +78,7 @@ def openai_chat(settings, gate: Gate, transport, *, messages: list[dict], model:
         usage = data.get("usage") or {}
         actual = None
         if "prompt_tokens" in usage and "completion_tokens" in usage:
-            actual = openai_estimate_usd(int(usage["prompt_tokens"]), int(usage["completion_tokens"]))
+            actual = openai_estimate_usd(int(usage["prompt_tokens"]), int(usage["completion_tokens"]), model)
         return {"text": text, "model": model, "actual_usd": actual, "usage": usage}
 
     return gate.run_paid(

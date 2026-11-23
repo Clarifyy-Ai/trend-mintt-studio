@@ -21,7 +21,7 @@ from tmi.http_client import HttpResponse, decode_json, urllib_transport
 from tmi.redact import redact
 
 # ---- configurable constants (override via settings.models / env) -------------
-OPENAI_IMAGE_MODEL_DEFAULT = "gpt-image-1"
+OPENAI_IMAGE_MODEL_DEFAULT = "gpt-image-2.5-flare"
 OPENAI_IMAGE_MODEL_ENV = "TMI_OPENAI_IMAGE_MODEL"
 OPENAI_GENERATE_URL = "https://api.openai.com/v1/images/generations"
 OPENAI_EDIT_URL = "https://api.openai.com/v1/images/edits"
@@ -59,6 +59,15 @@ def require_key(settings, name: str) -> str:
 def fail_on_http_error(settings, response: HttpResponse, label: str) -> None:
     if response.status < 400:
         return
+    if label.startswith("OpenAI image"):
+        try:
+            error = json.loads(response.body or b"{}").get("error") or {}
+        except (ValueError, TypeError):
+            error = {}
+        if error.get("param") == "model" or (error.get("code") == "invalid_value" and "model" in str(error.get("message", "")).lower()):
+            raise ProviderError("OpenAI image model is unavailable. Open Settings > Providers, check image models, and choose a listed model. No image was saved.")
+        if response.status == 429 and error.get("code") == "credit_balance_exhausted":
+            raise ProviderError("OpenAI API credits are unavailable. Check the account billing balance. No image was saved.")
     snippet = (response.body or b"")[:400].decode("utf-8", errors="replace")
     raise ProviderError(redact(f"{label} HTTP {response.status}: {snippet}", settings.secret_values()))
 
@@ -66,6 +75,13 @@ def fail_on_http_error(settings, response: HttpResponse, label: str) -> None:
 def setting_value(settings, name: str, env_name: str, default: str) -> str:
     value = (getattr(settings, "models", {}) or {}).get(name) or os.environ.get(env_name) or default
     return str(value).strip() or default
+
+
+def _openai_image_model(settings) -> str:
+    model = setting_value(settings, "openai_image", OPENAI_IMAGE_MODEL_ENV, OPENAI_IMAGE_MODEL_DEFAULT)
+    if model == "gpt-image-1":
+        raise ProviderError("gpt-image-1 was retired. Open Settings > Providers and choose a listed image model. No paid request was sent.")
+    return model
 
 
 def estimate(settings, name: str, default: float) -> float:
@@ -190,7 +206,7 @@ def _openai_generate(settings, gate, transport, prompt, size, n, approval_id, ep
     require_key(settings, "OPENAI_API_KEY")
     if size not in OPENAI_SIZES:
         raise ValueError(f"size must be one of {OPENAI_SIZES}")
-    model = setting_value(settings, "openai_image", OPENAI_IMAGE_MODEL_ENV, OPENAI_IMAGE_MODEL_DEFAULT)
+    model = _openai_image_model(settings)
     body = {"model": model, "prompt": prompt, "size": size, "n": n}
     cost = estimate_cost(settings, "openai", n)
 
@@ -253,7 +269,7 @@ def edit(settings, gate, transport=None, *, image_path: str, prompt: str, size: 
     src = validate_reference_image(settings, image_path, allowed_paths)
     if size not in OPENAI_SIZES:
         raise ValueError(f"size must be one of {OPENAI_SIZES}")
-    model = setting_value(settings, "openai_image", OPENAI_IMAGE_MODEL_ENV, OPENAI_IMAGE_MODEL_DEFAULT)
+    model = _openai_image_model(settings)
     cost = estimate_cost(settings, "openai", n)
     payload, content_type = encode_multipart(
         [("model", model), ("prompt", prompt), ("size", size), ("n", str(int(n)))],

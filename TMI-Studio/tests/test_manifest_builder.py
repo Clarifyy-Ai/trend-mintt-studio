@@ -34,6 +34,13 @@ def test_imports_ordered_licensed_stills_and_audio(tmp_path):
     builder.set_shot("S2", image, "SRC1", "LIC1", "CC0")
     builder.set_shot("S1", image, "SRC1", "LIC1", "CC0")
     builder.set_narration(audio, "Owner narration", "Owner licensed")
+    draft_dir = tmp_path / "drafts" / "voice"
+    draft_dir.mkdir(parents=True)
+    draft_audio = draft_dir / "narration.wav"
+    draft_audio.write_bytes(audio.read_bytes())
+    write_json(draft_dir / "draft_status.json", {"playback_speed": 1.05})
+    builder.set_narration(draft_audio, "ElevenLabs draft", "Owner licensed")
+    assert read_json(builder.path)["narration"]["pre_mastered"] is True
     with pytest.raises(ValueError, match="Confirm"):
         builder.set_subtitles([{"start_s": 0, "end_s": 2, "text": "తెలుగు"}], provider_alignment_confirmed=False)
     builder.set_subtitles([{"start_s": 0, "end_s": 2, "text": "తెలుగు"}], provider_alignment_confirmed=True)

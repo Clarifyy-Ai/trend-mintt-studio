@@ -113,6 +113,90 @@ def test_render_full_pipeline(data):
     assert tl.render(data, tid)["version"] == "v002"
 
 
+@ffmpeg
+def test_youtube_delivery_cpu_audio_master_and_qc(data):
+    from tmi import audio_mix
+
+    tid = tl.create(data)["id"]
+    clip = tl.mutate(data, tid, {"op": "add_clip", "path": "media/a.mp4"})["state"]["clips"][0]
+    tl.mutate(data, tid, {"op": "trim_clip", "clip_id": clip["id"], "out": 0.8})
+    tl.mutate(data, tid, {"op": "set_output", "preset": "youtube_1080p", "use_gpu": False})
+    result = tl.render(data, tid)
+    assert result["qc_passed"] and result["encoder"] == "libx264"
+    record = json.loads((data / result["path"]).with_suffix(".json").read_text(encoding="utf-8"))
+    assert record["qc"]["passed"] and record["qc"]["metadata"]["width"] == 1920
+    assert record["qc"]["metadata"]["height"] == 1080
+    assert abs(record["audio_report"]["loudness"]["integrated_lufs"] + 14) <= 1.0
+    assert record["audio_report"]["loudness"]["true_peak_dbtp"] <= -1.5
+    assert audio_mix.measure_loudness(data / result["path"])["true_peak_dbtp"] <= -1.5
+
+
+@ffmpeg
+def test_silent_source_still_renders_with_audio_stream(data):
+    tid = tl.create(data)["id"]
+    clip = tl.mutate(data, tid, {"op": "add_clip", "path": "media/b.mp4"})["state"]["clips"][0]
+    tl.mutate(data, tid, {"op": "trim_clip", "clip_id": clip["id"], "out": 0.5})
+    tl.mutate(data, tid, {"op": "set_output", "preset": "draft_360p"})
+    result = tl.render(data, tid)
+    record = json.loads((data / result["path"]).with_suffix(".json").read_text(encoding="utf-8"))
+    assert result["qc_passed"] and record["qc"]["metadata"]["has_audio"]
+    assert record["audio_report"]["status"] == "silent"
+
+
+@ffmpeg
+def test_shorts_delivery_cpu_shape_and_codec(data):
+    tid = tl.create(data)["id"]
+    clip = tl.mutate(data, tid, {"op": "add_clip", "path": "media/a.mp4"})["state"]["clips"][0]
+    tl.mutate(data, tid, {"op": "trim_clip", "clip_id": clip["id"], "out": 0.5})
+    tl.mutate(data, tid, {"op": "set_output", "preset": "shorts_1080x1920", "use_gpu": False})
+    result = tl.render(data, tid)
+    record = json.loads((data / result["path"]).with_suffix(".json").read_text(encoding="utf-8"))
+    assert result["qc_passed"] and result["encoder"] == "libx264"
+    assert (record["qc"]["metadata"]["width"], record["qc"]["metadata"]["height"]) == (1080, 1920)
+    assert record["qc"]["metadata"]["video_codec"] == "h264"
+
+
+@ffmpeg
+def test_render_runs_in_background_job(data, tmp_path):
+    from tmi.studio import Studio
+    from tmi.web.routes_timeline import JOB_KIND, _ensure_handler
+
+    tid = tl.create(data)["id"]
+    clip = tl.mutate(data, tid, {"op": "add_clip", "path": "media/a.mp4"})["state"]["clips"][0]
+    tl.mutate(data, tid, {"op": "trim_clip", "clip_id": clip["id"], "out": 0.5})
+    tl.mutate(data, tid, {"op": "set_output", "preset": "draft_360p"})
+    studio = Studio.open(project=tmp_path, data_path=data, use_process_env=False, start_workers=True)
+    try:
+        _ensure_handler(studio)
+        job_id = studio.jobs.enqueue(JOB_KIND, {"timeline_id": tid}, lane="production")
+        job = studio.jobs.wait(job_id, timeout=90)
+        assert job["status"] == "done", job
+        assert job["progress_total"] == job["progress_done"]
+        assert (data / json.loads(job["result"])["path"]).is_file()
+    finally:
+        studio.close()
+
+
+@ffmpeg
+def test_failed_qc_does_not_publish_render(data, monkeypatch):
+    from tmi import video_qc
+    from tmi.errors import RenderError
+
+    tid = tl.create(data)["id"]
+    clip = tl.mutate(data, tid, {"op": "add_clip", "path": "media/a.mp4"})["state"]["clips"][0]
+    tl.mutate(data, tid, {"op": "trim_clip", "clip_id": clip["id"], "out": 0.5})
+    tl.mutate(data, tid, {"op": "set_output", "preset": "draft_360p"})
+
+    def fail_qc(*args, **kwargs):
+        raise RenderError("forced QC failure")
+
+    monkeypatch.setattr(video_qc, "validate_video", fail_qc)
+    with pytest.raises(RenderError, match="forced QC failure"):
+        tl.render(data, tid)
+    assert not tl.renders(data, tid)
+    assert not list((data / "media" / "timeline" / tid).glob("*.partial.mp4"))
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from tmi.studio import Studio

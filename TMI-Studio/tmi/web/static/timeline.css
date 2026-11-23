@@ -25,6 +25,8 @@ body.tl-mode .main, body.tl-mode .code-view { display: none; }
 .tl-center { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 12px; min-width: 0; min-height: 0; background: var(--bg-2); }
 .tl-video { max-width: 100%; max-height: calc(100% - 28px); background: #000; border-radius: 10px; }
 .tl-under { font: 12px var(--mono); color: var(--muted); margin-top: 6px; }
+.tl-under #tlQc { color: var(--accent); margin-left: 12px; }
+.tl-under #tlOutputLink { color: var(--accent); margin-left: 12px; text-decoration: underline; }
 .tl-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; font-size: 13px; }
 .tl-panel label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .tl-panel label.tl-check { flex-direction: row; }

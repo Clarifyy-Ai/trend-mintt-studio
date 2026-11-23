@@ -128,11 +128,17 @@ class ManifestBuilder:
         self.manifest["shots"] = [item for item in self.manifest["shots"] if item["scene_id"] != scene_id] + [row]
         return self._save()
 
-    def set_narration(self, audio_path: Path, source: str, licence: str) -> dict:
+    def set_narration(self, audio_path: Path, source: str, licence: str,
+                      *, pre_mastered: bool | None = None) -> dict:
         if not source.strip() or not licence.strip():
             raise ValueError("Narration source and usage rights are required")
+        if pre_mastered is None:
+            status = read_json(self.root / "drafts" / "voice" / "draft_status.json", default={}) or {}
+            pre_mastered = (Path(audio_path).resolve() == (self.root / "drafts" / "voice" / "narration.wav")
+                            and status.get("playback_speed") == 1.05)
         file = self._import(audio_path, kind="main-narration", image=False)
-        self.manifest["narration"] = {"file": file, "source": source.strip(), "licence": licence.strip()}
+        self.manifest["narration"] = {"file": file, "source": source.strip(), "licence": licence.strip(),
+                                      "pre_mastered": bool(pre_mastered)}
         return self._save()
 
     @staticmethod
@@ -181,11 +187,14 @@ class ManifestBuilder:
                               "licence_id": licence_id, "licence": licence.strip(), "asset_type": asset_type})
         return self._save()
 
-    def set_short_narration(self, short_index: int, audio_path: Path, source: str, licence: str) -> dict:
+    def set_short_narration(self, short_index: int, audio_path: Path, source: str, licence: str,
+                            *, pre_mastered: bool = False) -> dict:
         if not source.strip() or not licence.strip():
             raise ValueError("Short narration source and usage rights are required")
         file = self._import(audio_path, kind=f"short-{short_index+1}-narration", image=False)
-        self.manifest["shorts"][short_index]["narration"] = {"file": file, "source": source.strip(), "licence": licence.strip()}
+        self.manifest["shorts"][short_index]["narration"] = {"file": file, "source": source.strip(),
+                                                              "licence": licence.strip(),
+                                                              "pre_mastered": bool(pre_mastered)}
         return self._save()
 
     def set_short_subtitles(self, short_index: int, cues: list[dict], *, provider_alignment_confirmed: bool) -> dict:

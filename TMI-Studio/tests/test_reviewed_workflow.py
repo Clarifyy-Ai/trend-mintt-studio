@@ -56,6 +56,12 @@ def test_media_handoff_requires_complete_provenance_and_exact_timing(tmp_path):
     manifest["timing_kind"] = "provider_alignment"
     handoff = _production_inputs(tmp_path, manifest, [scene], {"SRC1"}, {"LIC1"})
     assert handoff.shots[0].licence == "CC0"
+    voice = tmp_path / "drafts" / "voice"
+    voice.mkdir(parents=True)
+    (voice / "narration.wav").write_bytes(b"mastered draft")
+    (voice / "draft_status.json").write_text(json.dumps({"playback_speed": 1.05}), encoding="utf-8")
+    manifest["narration"]["file"] = "drafts/voice/narration.wav"
+    assert _production_inputs(tmp_path, manifest, [scene], {"SRC1"}, {"LIC1"}).narration_pre_mastered
     manifest["shots"][0]["source_id"] = "UNKNOWN"
     with pytest.raises(ValueError, match="unknown source"):
         _production_inputs(tmp_path, manifest, [scene], {"SRC1"}, {"LIC1"})

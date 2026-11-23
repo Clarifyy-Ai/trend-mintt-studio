@@ -31,11 +31,13 @@ KEY_NAMES = (
 
 MODEL_ENV_NAMES = {
     "openai_chat": "TMI_OPENAI_MODEL",
+    "openai_image": "TMI_OPENAI_IMAGE_MODEL",
     "gemini_chat": "TMI_GEMINI_MODEL",
     "eleven_tts": "TMI_ELEVEN_MODEL",
 }
 MODEL_DEFAULTS = {
     "openai_chat": "gpt-6.2-astra",
+    "openai_image": "gpt-image-2.5-flare",
     "gemini_chat": "gemini-3.8-flash",
     "eleven_tts": "eleven_v4",
 }

@@ -99,20 +99,38 @@ def test_openai_generate_saves_pngs_and_ledger(env):
         assert path.read_bytes() == PNG
         assert path.parent.parent.name == "images" and path.parent.parent.parent.name == "media"
         meta = json.loads(path.with_suffix(".json").read_text())
-        assert meta["model"] == "gpt-image-1"
+        assert meta["model"] == "gpt-image-2.5-flare"
     sent = json.loads(fake.calls[0]["body"])
-    assert sent == {"model": "gpt-image-1", "prompt": "a cat", "size": "1024x1024", "n": 2}
+    assert sent == {"model": "gpt-image-2.5-flare", "prompt": "a cat", "size": "1024x1024", "n": 2}
     assert db.spent_usd() == pytest.approx(image_gen.estimate_cost(settings, "openai", 2))
     assert db.get_approval(approval)["status"] == "consumed"
     assert KEY not in json.dumps(result)
 
 
-def test_model_id_configurable(env, monkeypatch):
+def test_model_id_configurable(env):
     settings, db, gate = env
-    monkeypatch.setenv("TMI_OPENAI_IMAGE_MODEL", "gpt-image-9")
+    settings.models["openai_image"] = "gpt-image-2.6-flare"
     fake = Fake(_json({"data": [{"b64_json": base64.b64encode(PNG).decode()}]}))
     image_gen.generate(settings, gate, fake, prompt="x", approval_id=_granted(gate, "openai"))
-    assert json.loads(fake.calls[0]["body"])["model"] == "gpt-image-9"
+    assert json.loads(fake.calls[0]["body"])["model"] == "gpt-image-2.6-flare"
+
+
+def test_retired_image_model_is_blocked_before_paid_request(env):
+    settings, db, gate = env
+    settings.models["openai_image"] = "gpt-image-1"
+    fake = Fake()
+    approval = _granted(gate, "openai")
+    with pytest.raises(ProviderError, match="retired"):
+        image_gen.generate(settings, gate, fake, prompt="a cat", approval_id=approval)
+    assert not fake.calls and db.get_approval(approval)["status"] == "granted"
+
+
+def test_invalid_image_model_error_is_actionable(env):
+    settings, db, gate = env
+    fake = Fake(_json({"error": {"message": "The model does not exist", "param": "model",
+                                 "code": "invalid_value"}}, status=400))
+    with pytest.raises(ProviderError, match="Settings > Providers"):
+        image_gen.generate(settings, gate, fake, prompt="a cat", approval_id=_granted(gate, "openai"))
 
 
 def test_gemini_generate_with_reference(env, tmp_path):

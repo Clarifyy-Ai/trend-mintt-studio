@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from tmi.errors import RenderError
-from tmi.media import (SubtitleCue, atomic_output_path, master_audio,
+from tmi.media import (AudioMastering, SubtitleCue, atomic_output_path, master_audio,
                        require_raqm, write_ass, write_srt)
 from tmi.paths import brand_logo, font_bold, font_regular
 from tmi.render import extract_frame, probe
@@ -60,6 +60,7 @@ class ShortBeat:
     narration_source: str = ""
     narration_licence: str = ""
     subtitle_cues: tuple[SubtitleCue, ...] = ()
+    narration_pre_mastered: bool = False
 
     def validate(self, total_s: float) -> None:
         if not self.context_checked or not self.title.strip():
@@ -156,6 +157,7 @@ class ProductionInputs:
     approved_script: Path
     factcheck_approved: bool
     shorts_target: int | None = None
+    narration_pre_mastered: bool = False
 
     def validate(self, root: Path) -> float:
         if not self.factcheck_approved or not self.approved_script.is_file():
@@ -197,7 +199,8 @@ def _render_approved_package_at(inputs: ProductionInputs, output: Path, *, root:
     audio_dir = output / "audio"
     audio_dir.mkdir(exist_ok=True)
     mastered = audio_dir / "narration_master.wav"
-    loudness = master_audio(inputs.narration, mastered)
+    loudness = master_audio(inputs.narration, mastered,
+                            AudioMastering(playback_speed=1.0 if inputs.narration_pre_mastered else 1.05))
     # A 1.05x narration that does not cover the planned film is a script timing failure.
     audio_probe = probe(mastered)
     if abs(audio_probe["duration"] - total) > 3:
@@ -235,7 +238,8 @@ def _render_approved_package_at(inputs: ProductionInputs, output: Path, *, root:
         short_list = short_dir / f"short_{index:02d}.ffconcat"
         _concat_list(beat.shots, short_list)
         short_audio = short_dir / f"short_{index:02d}_master.wav"
-        master_audio(beat.narration, short_audio)
+        master_audio(beat.narration, short_audio,
+                     AudioMastering(playback_speed=1.0 if beat.narration_pre_mastered else 1.05))
         if abs(probe(short_audio)["duration"] - beat.duration_s) > 2:
             raise RenderError(f"Short {index} narration does not match its story beats")
         short_ass = short_dir / f"short_{index:02d}.ass"

@@ -45,6 +45,10 @@ def _production_inputs(root: Path, manifest: dict, scenes: list[Scene], known_so
         raise ValueError("narration requires source and licence records")
     if manifest.get("timing_kind") != "provider_alignment":
         raise ValueError("subtitles require provider-aligned timing")
+    narration_file = local_file(narration["file"])
+    voice_status = read_json(root / "drafts" / "voice" / "draft_status.json", default={}) or {}
+    generated_master = (narration_file == (root / "drafts" / "voice" / "narration.wav").resolve()
+                        and voice_status.get("playback_speed") == 1.05)
     shorts = []
     for beat in manifest.get("shorts", []):
         short_shots = []
@@ -61,14 +65,16 @@ def _production_inputs(root: Path, manifest: dict, scenes: list[Scene], known_so
             narration=local_file(short_audio["file"]), narration_source=short_audio["source"],
             narration_licence=short_audio["licence"],
             subtitle_cues=tuple(SubtitleCue(**cue) for cue in beat.get("subtitle_cues", [])),
+            narration_pre_mastered=bool(short_audio.get("pre_mastered", False)),
         ))
     return ProductionInputs(
-        shots=tuple(shots), narration=local_file(narration["file"]),
+        shots=tuple(shots), narration=narration_file,
         narration_source=narration["source"], narration_licence=narration["licence"],
         subtitle_cues=tuple(SubtitleCue(**row) for row in manifest.get("subtitle_cues", [])),
         shorts=tuple(shorts),
         title=manifest.get("title", ""), approved_script=root / "script.md", factcheck_approved=True,
         shorts_target=(read_json(root / "production_plan.json", default={}) or {}).get("shorts_target"),
+        narration_pre_mastered=bool(narration.get("pre_mastered", False) or generated_master),
     )
 
 

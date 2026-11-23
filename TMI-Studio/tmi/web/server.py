@@ -29,7 +29,7 @@ MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", 
 MEDIA_ROOTS = {"episodes", "video_projects", "chat_files", "input_center", "universal_outputs", "media"}
 SESSION_COOKIE = "tmi_local_session"
 SETTING_FIELDS = {"TMI_PROVIDER_MODE", "TMI_BUDGET_INR", "TMI_ALLOW_LIVE_RUN",
-                  "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL"}
+                  "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL", "TMI_OPENAI_IMAGE_MODEL"}
 
 # name -> callable(studio, payload: dict) -> dict
 TOOL_REGISTRY: dict[str, Callable] = {}
@@ -143,7 +143,8 @@ def chat_estimate_usd(studio, agent: dict, text: str) -> float:
         history = [row["content"] for row in studio.db.messages(agent["id"], 24)
                    if row["role"] in ("user", "assistant") and not row["mock"]]
         prompt = agent["system_prompt"] + (agent.get("memory") or "") + "\n".join(history[-12:]) + text
-        amount = max(0.15, openai_estimate_usd(rough_tokens(prompt), 400) * 3)
+        floor = 0.005 if agent.get("model") == "gpt-6-luna" else 0.15
+        amount = max(floor, openai_estimate_usd(rough_tokens(prompt), 400, agent.get("model", "")) * 3)
     else:
         amount = max(0.15, float(studio.settings.estimates.get("gemini_chat") or 0.05) * 3)
     return round(amount, 4)
@@ -812,6 +813,18 @@ def create_app(studio=None) -> FastAPI:
         view.pop("keys_present", None)
         return view
 
+    @app.post("/api/settings/openai-image-models")
+    def check_openai_image_models():
+        """List image models with a free model-list GET; generation remains untested."""
+        from tmi.provider_diagnostics import check_provider
+
+        result = check_provider(studio.settings, studio.transport, "openai")
+        models = sorted(m for m in result.get("available_models", []) if m.startswith("gpt-image-2"))
+        return {"connected": bool(result.get("connected")), "models": models,
+                "selected_model": studio.settings.models["openai_image"],
+                "detail": result.get("detail", "Connection check failed."),
+                "generation_verified": False}
+
     @app.post("/api/settings")
     def save_settings(body: dict = Body(...)):
         updates: dict[str, str] = {}
@@ -827,6 +840,8 @@ def create_app(studio=None) -> FastAPI:
         for name, value in (body.get("settings") or {}).items():
             if name not in SETTING_FIELDS:
                 raise HTTPException(400, f"Unknown setting {name}")
+            if name == "TMI_OPENAI_IMAGE_MODEL" and (not str(value).startswith("gpt-image-2") or len(str(value)) > 100):
+                raise HTTPException(400, "Choose a supported OpenAI image model from the connection check")
             updates[name] = str(value).strip()
         path = env_path()
         existing = parse_env_text(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -955,8 +970,13 @@ def create_app(studio=None) -> FastAPI:
                                        f"Generate 1 image with {image_provider}: {text[:80]}", text)
                 if gate_resp:
                     return gate_resp
-                return _clean(studio, _call("image_generate", {"prompt": text, "provider": image_provider,
-                                                            "approval_id": approval_id}))
+                result = _call("image_generate", {"prompt": text, "provider": image_provider,
+                                                  "approval_id": approval_id})
+                root = studio.settings.data_dir.resolve()
+                result["urls"] = ["/media/" + p.relative_to(root).as_posix()
+                                  for raw in result.get("paths", [])
+                                  if (p := Path(raw).resolve()).is_relative_to(root) and _allowed_media(root, p)]
+                return _clean(studio, result)
             if mode == "video":
                 video_provider = "runway" if studio.settings.key_set("RUNWAY_API_KEY") else "kling"
                 est = _call("video_estimate_cost", {"provider": video_provider})["estimated_usd"]

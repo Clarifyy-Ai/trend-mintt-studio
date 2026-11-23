@@ -58,7 +58,7 @@
         </aside>
         <div class="tl-center">
           <video id="tlVideo" class="tl-video" controls playsinline></video>
-          <div class="tl-under"><span id="tlTime">0:00.0</span> / <span id="tlDur">0:00.0</span> <span class="muted" id="tlPreviewNote"></span></div>
+          <div class="tl-under"><span id="tlTime">0:00.0</span> / <span id="tlDur">0:00.0</span> <span class="muted" id="tlPreviewNote"></span> <span id="tlQc"></span> <a id="tlOutputLink" hidden download="TrendMintt-render.mp4">Save MP4</a></div>
         </div>
         <aside class="tl-side">
           <div class="tl-head">Inspector</div><div id="tlInspector" class="tl-panel muted">Select a clip or text.</div>
@@ -250,8 +250,14 @@
     if (!v.src.endsWith(url)) { v.src = url; v.addEventListener("loadedmetadata", () => { v.currentTime = at; }, { once: true }); }
     else v.currentTime = at;
   }
-  function showResult(url, quiet) {
+  function showResult(url, quiet, result) {
     const v = $("#tlVideo"); v.src = url; $("#tlPreviewNote").textContent = "rendered result";
+    const link = $("#tlOutputLink"); link.href = url; link.hidden = false;
+    const loudness = result && result.audio_report && result.audio_report.loudness;
+    const qcLabel = result ? (result.qc_passed ? "QC passed" :
+      (result.audio_report && result.audio_report.status === "needs_review" ? "Audio needs review" : "QC failed")) : "";
+    $("#tlQc").textContent = qcLabel + (loudness ?
+      ` · ${loudness.integrated_lufs.toFixed(1)} LUFS · ${loudness.true_peak_dbtp.toFixed(1)} dBTP` : "");
     if (!quiet) note("Render complete");
   }
 
@@ -288,7 +294,7 @@
     $("#tlBar").style.width = pct + "%"; $("#tlProgMsg").textContent = j.progress_message || j.status;
     if (["done", "error", "cancelled", "interrupted"].includes(j.status)) {
       S.job = null; $("#tlRender").disabled = false; setTimeout(() => ($("#tlProg").hidden = true), 1500);
-      if (j.status === "done" && j.result && j.result.url) showResult(j.result.url);
+      if (j.status === "done" && j.result && j.result.url) showResult(j.result.url, false, j.result);
       else if (j.status === "error") note("Render failed: " + (j.error || "unknown error"), true);
       else note("Render " + j.status);
       return;

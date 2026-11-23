@@ -175,11 +175,22 @@ PROVIDERS = {
 }
 
 
-def openai_estimate_usd(prompt_tokens: int, completion_tokens: int) -> float:
+OPENAI_TEXT_PRICES = {
+    # Standard API prices in USD per million text tokens. Keep this small and
+    # explicit; unknown models use the configured default's conservative rate.
+    "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-5-nano": (0.05, 0.40),
+    "gpt-6-luna": (0.10, 0.50),
+}
+
+
+def openai_estimate_usd(prompt_tokens: int, completion_tokens: int, model: str = "") -> float:
     spec = PROVIDERS["openai_chat"]
+    input_rate, output_rate = OPENAI_TEXT_PRICES.get(
+        model, (spec["input_usd_per_million"], spec["output_usd_per_million"]))
     return (
-        prompt_tokens / 1_000_000 * spec["input_usd_per_million"]
-        + completion_tokens / 1_000_000 * spec["output_usd_per_million"]
+        prompt_tokens / 1_000_000 * input_rate
+        + completion_tokens / 1_000_000 * output_rate
     )
 
 

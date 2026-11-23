@@ -526,6 +526,8 @@ def _provider_step(ctx, agent: dict, messages: list[dict], tools: list[Tool], *,
         body = {"model": agent["model"], "messages": messages,
                 "tools": offered, "tool_choice": "none" if final else "auto",
                 "max_completion_tokens": 400}
+        if agent["model"] == "gpt-6-luna":
+            body["reasoning_effort"] = "none"
         headers = {"Authorization": "Bearer " + ctx.settings.key("OPENAI_API_KEY"),
                    "Content-Type": "application/json"}
         if stream:
@@ -646,7 +648,9 @@ def run_live_agent(ctx, agent: dict, text: str, approval_id: str, *, max_steps: 
                 estimate = 0.0
             elif provider == "openai":
                 schema_text = json.dumps([item.schema() for item in tools])
-                estimate = max(0.02, openai_estimate_usd(rough_tokens(serialized + schema_text), 400))
+                floor = 0.0002 if agent["model"] == "gpt-6-luna" else 0.02
+                estimate = max(floor, openai_estimate_usd(rough_tokens(serialized + schema_text), 400,
+                                                           agent["model"]))
             else:
                 estimate = 0.05
             if provider != "ollama" and cumulative_estimate + estimate > cap + 1e-9:
@@ -663,7 +667,7 @@ def run_live_agent(ctx, agent: dict, text: str, approval_id: str, *, max_steps: 
                 pass
             elif provider == "openai" and "prompt_tokens" in usage:
                 actual += openai_estimate_usd(int(usage["prompt_tokens"]),
-                                             int(usage.get("completion_tokens", 0)))
+                                             int(usage.get("completion_tokens", 0)), agent["model"])
             else:
                 actual += estimate
             if response["calls"] and step_index == max_steps - 1:

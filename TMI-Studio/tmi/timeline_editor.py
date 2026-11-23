@@ -423,6 +423,7 @@ def render(data_dir: Path, tid: str, *, progress: Callable[[int, int, str], None
         current = fx_out
         tick("Mixing music" if state.get("music") else "Preparing audio")
         music_report = None
+        audio_report = None
         if state.get("music"):
             m = state["music"]
             music = resolve_media(data_dir, m["path"], AUDIO_EXT | VIDEO_EXT)
@@ -432,8 +433,32 @@ def render(data_dir: Path, tid: str, *, progress: Callable[[int, int, str], None
             music_report = audio_mix.mix_with_music(narration, music, mixed, music_license=m["license"],
                                                     duck_db=float(m["duck_db"]), music_gain_db=float(m["gain_db"]))
             muxed = work / "muxed.mp4"
-            audio_mix.replace_audio_in_video(current, mixed, muxed)
+            _ffmpeg(["-i", str(current), "-i", str(mixed), "-map", "0:v:0", "-map", "1:a:0",
+                     "-c:v", "copy", "-c:a", "copy", "-shortest", str(muxed)])
             current = muxed
+        else:
+            from tmi.errors import RenderError
+            from tmi.media import AudioMastering, master_audio
+
+            measured = audio_mix.measure_loudness(current)
+            if measured["integrated_lufs"] == float("-inf"):
+                audio_report = {"status": "silent", "detail": "No audible source audio to master"}
+            else:
+                mastered = work / "mastered.wav"
+                # Leave AAC encoding headroom so the delivered true peak stays <= -1.5 dBTP.
+                try:
+                    master_audio(current, mastered, AudioMastering(playback_speed=1.0, true_peak_dbtp=-2.0))
+                except RenderError as exc:
+                    if "missed the integrated loudness target" not in str(exc):
+                        raise
+                    # Brief peaks can make -14 LUFS impossible under the peak ceiling.
+                    # Keep a playable export and mark the measured result for review.
+                    _ffmpeg(["-i", str(current), "-vn", "-af",
+                             "loudnorm=I=-14:TP=-2:LRA=11:linear=false", "-ar", "48000",
+                             "-ac", "2", "-c:a", "pcm_s24le", str(mastered)])
+                muxed = work / "muxed.mp4"
+                audio_mix.replace_audio_in_video(current, mastered, muxed)
+                current = muxed
         tick("Encoding delivery file")
         encoder_used = "libx264 (draft)"
         partial = output.with_name(output.stem + ".partial.mp4")
@@ -446,7 +471,7 @@ def render(data_dir: Path, tid: str, *, progress: Callable[[int, int, str], None
             def build(enc_args: list[str]) -> list[str]:
                 vf = encoders.scale_filter(profile)
                 return ["-i", str(current), *(["-vf", vf] if vf else []), *enc_args,
-                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(partial)]
+                        "-c:a", "copy", "-movflags", "+faststart", str(partial)]
 
             try:
                 used = encoders.run_with_fallback(build, profile, _ffmpeg,
@@ -455,27 +480,51 @@ def render(data_dir: Path, tid: str, *, progress: Callable[[int, int, str], None
             except encoders.EncoderError as exc:
                 raise TimelineError(f"{preset.upper()} is not supported on this machine: {exc}") from None
             encoder_used = used[used.index("-c:v") + 1] if "-c:v" in used else "unknown"
-        os.replace(partial, output)
-    tick("Checking output")
-    w, h, _ = OUTPUT_PRESETS[preset]
-    exp = expected_duration(state)
-    qc = video_qc.validate_video(output, expected_duration_s=exp, expected_width=w, expected_height=h,
-                                 require_audio=True, duration_tolerance_s=max(0.35, exp * 0.05))
-    profile_qc = None
-    if profile in ("4k", "hdr10"):
-        from tmi import encoders
-        profile_qc = encoders.validate_profile_output(output, profile)
+        tick("Checking output")
+        w, h, _ = OUTPUT_PRESETS[preset]
+        exp = expected_duration(state)
+        try:
+            qc = video_qc.validate_video(partial, expected_duration_s=exp, expected_width=w, expected_height=h,
+                                         require_audio=True, duration_tolerance_s=max(0.35, exp * 0.05))
+            final_loudness = audio_mix.measure_loudness(partial)
+            if final_loudness["integrated_lufs"] != float("-inf"):
+                audio_passed = (abs(final_loudness["integrated_lufs"] - audio_mix.TARGET_LUFS)
+                                <= audio_mix.LUFS_TOLERANCE
+                                and final_loudness["true_peak_dbtp"] <= audio_mix.TARGET_TP)
+                audio_report = {"status": "passed" if audio_passed else "needs_review",
+                                "loudness": final_loudness,
+                                "detail": "Audio meets delivery targets" if audio_passed
+                                else "Audio needs level review before publishing"}
+            profile_qc = None
+            if profile in ("4k", "hdr10"):
+                from tmi import encoders
+                profile_qc = encoders.validate_profile_output(partial, profile)
+                if not profile_qc["ok"]:
+                    raise TimelineError("Output profile validation failed: " + "; ".join(profile_qc["errors"]))
+            os.replace(partial, output)
+            qc["path"] = str(output)
+        except Exception:
+            partial.unlink(missing_ok=True)
+            raise
     record = {"timeline_id": tid, "version": output.stem, "path": _rel(data_dir, output),
               "url": "/media/" + _rel(data_dir, output), "preset": preset, "encoder": encoder_used,
-              "expected_duration": exp, "qc_passed": bool(qc.get("passed")), "profile_qc": profile_qc,
+              "expected_duration": exp,
+              "qc_passed": bool(qc.get("passed")) and (audio_report or {}).get("status") != "needs_review",
+              "qc": qc,
+              "profile_qc": profile_qc,
               "music_license": (state.get("music") or {}).get("license"),
               "music_report": {k: v for k, v in (music_report or {}).items() if isinstance(v, (str, int, float))},
+              "audio_report": audio_report,
               "rendered_at": time.time(), "timeline": state}
-    _atomic_write(output.with_suffix(".json"), record)
+    try:
+        _atomic_write(output.with_suffix(".json"), record)
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
     if progress:
         progress(steps, steps, "Done")
     return {k: record[k] for k in ("timeline_id", "version", "path", "url", "preset", "encoder",
-                                   "expected_duration", "qc_passed")}
+                                   "expected_duration", "qc_passed", "audio_report")}
 
 
 def renders(data_dir: Path, tid: str) -> list[dict]:
