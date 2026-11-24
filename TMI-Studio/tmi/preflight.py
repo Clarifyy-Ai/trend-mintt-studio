@@ -2,7 +2,7 @@
 
 check(intent, settings, ...) -> {"ok": bool, "intent", "type", "blocker", "hint"}
 Blocker types: missing_key, unreachable, capability, budget, mock_mode, unsupported.
-Never makes a model call; the only network use is the cached Ollama /api/tags probe.
+Never makes a model call; the only network use is the Ollama /api/tags and /api/show probes.
 """
 
 from __future__ import annotations
@@ -25,13 +25,23 @@ def _blocked(intent: str, kind: str, blocker: str) -> dict:
     return {"ok": False, "intent": intent, "type": kind, "blocker": blocker, "hint": SETTINGS_HINT}
 
 
-def model_supports_vision(model: str) -> bool:
-    """True only for models verified as vision-capable (Ollama candidates or configured cloud vision)."""
+def _name_supports_vision(model: str) -> bool:
     from tmi.tools.vision import OLLAMA_VISION_CANDIDATES
 
     name = (model or "").lower()
     base = name.split(":", 1)[0]
     return any(base == c or name == c for c in OLLAMA_VISION_CANDIDATES)
+
+
+def model_supports_vision(model: str, settings=None, transport=None) -> bool:
+    """Ask Ollama /api/show for the model's capabilities ("vision"); name matching only if unreported."""
+    from tmi import providers as prov
+
+    if settings is not None:
+        caps = prov.ollama_model_capabilities(settings, model, transport)
+        if caps is not None:
+            return "vision" in caps
+    return _name_supports_vision(model)
 
 
 def _cloud_vision(settings) -> str | None:
@@ -51,22 +61,26 @@ def check_vision(settings, transport=None, *, ollama_models: list[str] | None = 
     if not getattr(settings, "ollama_fallback", True) and ollama_models is None:
         return _blocked("vision", "missing_key", "No vision-capable model: add OPENAI_API_KEY or GEMINI_API_KEY "
                                                  "(live mode) or enable Ollama with a vision model (e.g. llava).")
+    tag_caps: dict = {}
     if ollama_models is None:
         from tmi import providers as prov
         try:
-            ollama_models = prov.ollama_list_models(settings, transport)
+            info = prov.ollama_list_model_info(settings, transport)
+            ollama_models = [i["name"] for i in info]
+            tag_caps = {i["name"]: i["capabilities"] for i in info if i["capabilities"] is not None}
         except Exception as exc:  # noqa: BLE001
             return _blocked("vision", "unreachable",
                             f"Ollama is not reachable ({type(exc).__name__}) and no cloud vision key is set.")
     wanted = ((getattr(settings, "models", {}) or {}).get("ollama_vision") or "").strip()
     if wanted:
-        if not model_supports_vision(wanted):
+        if not model_supports_vision(wanted, settings, transport):
             return _blocked("vision", "capability", f"Configured Ollama model '{wanted}' is not verified as "
                                                     "vision-capable; pick llava or qwen2.5vl.")
         if not any(m == wanted or m.split(":")[0] == wanted.split(":")[0] for m in ollama_models):
             return _blocked("vision", "capability", f"Vision model '{wanted}' is not installed in Ollama.")
         return _ok("vision")
-    if any(model_supports_vision(m) for m in ollama_models):
+    if any(('vision' in tag_caps[m]) if m in tag_caps else model_supports_vision(m, settings, transport)
+           for m in ollama_models):
         return _ok("vision")
     return _blocked("vision", "capability", "The installed Ollama model(s) are text-only and can't see images. "
                                             "Run `ollama pull llava` or add a cloud vision key.")

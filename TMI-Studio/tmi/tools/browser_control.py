@@ -415,6 +415,8 @@ class BrowserSession:
                     finally:
                         self._pw = None
         self._worker.call(task, 30)
+        # A clean close leaves no half-finished action behind: a fresh launch is a known state.
+        self._worker.uncertain.clear()
 
     def shutdown(self) -> None:
         try:
@@ -733,7 +735,10 @@ def get_session() -> BrowserSession:
     global _SESSION
     with _SESSION_LOCK:
         if _SESSION is None:
-            _SESSION = BrowserSession()
+            # Loopback (localhost / 127.0.0.1) stays blocked unless the owner explicitly starts a
+            # local test session with TMI_BROWSER_ALLOW_LOOPBACK=1 (e.g. a fake login page E2E).
+            loop = os.environ.get("TMI_BROWSER_ALLOW_LOOPBACK", "").lower() in ("1", "true", "yes")
+            _SESSION = BrowserSession(allow_loopback=loop)
         return _SESSION
 
 

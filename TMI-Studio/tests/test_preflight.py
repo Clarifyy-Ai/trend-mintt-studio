@@ -61,3 +61,24 @@ def test_auto_run_blocks_vision_without_any_model_call(tmp_path):
         assert any(e.get("state") == task_records.BLOCKED for e in rec["events"])
     finally:
         studio.close()
+
+
+def test_vision_uses_ollama_capabilities_over_name():
+    import json as _json
+    from tmi.http_client import HttpResponse
+
+    def transport(method, url, headers, body, timeout):
+        if url.endswith("/api/tags"):
+            return HttpResponse(200, {}, _json.dumps({"models": [
+                {"name": "qwen2.5:7b", "capabilities": ["completion", "tools"]},
+                {"name": "my-eyes:3b", "capabilities": ["completion", "vision"]}]}).encode())
+        name = _json.loads(body)["model"]
+        caps = ["completion", "vision"] if name == "my-eyes:3b" else ["completion", "tools"]
+        return HttpResponse(200, {}, _json.dumps({"capabilities": caps}).encode())
+
+    s = _settings()
+    assert preflight.check("vision", s, transport=transport)["ok"]
+    assert preflight.model_supports_vision("my-eyes:3b", s, transport)
+    assert not preflight.model_supports_vision("qwen2.5:7b", s, transport)
+    r = preflight.check("vision", _settings(models={"ollama_vision": "my-eyes:3b"}), transport=transport)
+    assert r["ok"]

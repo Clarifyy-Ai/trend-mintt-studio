@@ -84,3 +84,11 @@ def test_tool_handler():
     assert tool["name"] == "capabilities_check"
     r = tool["handler"]({"settings": S({"OPENAI_API_KEY": "k"})}, {"request": "hello there"})
     assert r["ok"]
+
+
+def test_short_adjective_is_not_a_video_request():
+    from tmi.tools.capabilities import detect_intents
+
+    assert "video" not in detect_intents("Say hello in one short sentence.")
+    assert "video" in detect_intents("make a youtube short about cats")
+    assert "video" in detect_intents("make 3 shorts")

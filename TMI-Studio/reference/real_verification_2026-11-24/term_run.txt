@@ -1,0 +1,18 @@
+WS 200
+[powershell Get-ChildItem] proposed status=pending risk=low
+  160 SSE lines, exit={'code': 0, 'status': 'done'}, 2.1s; first: ['.claude', '.pytest-042-core', '.pytest-agent-diag']
+[cmd dir (mode endpoint)] proposed status=pending risk=low
+  160 SSE lines, exit={'code': 0, 'status': 'done'}, 0.5s; first: ['.claude', '.env.example', '.gitignore']
+[python --version] proposed status=pending risk=low
+  1 SSE lines, exit={'code': 0, 'status': 'done'}, 2.4s; first: ['Python 3.13.14']
+[git status] proposed status=pending risk=low
+  25 SSE lines, exit={'code': 0, 'status': 'done'}, 1.8s; first: ['## master', ' M desktop_web.py', ' M tests/test_memory_store.py']
+[ffmpeg -version] proposed status=pending risk=medium
+  12 SSE lines, exit={'code': 0, 'status': 'done'}, 2.1s; first: ['ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers', 'built with gcc 16.2.0 (Rev6, Built by MSYS2 project)', 'configuration: --enable-gpl --enable-version3 --enable-static --disable-w32threads --disable-autodetect --enable-cairo --enable-fontconfig --enable-iconv --enable-gnutls --enable-lcms2 
+[long ping + stop] proposed status=pending risk=medium
+  3 SSE lines, exit={'code': None, 'status': 'stopped'}, 1.2s; first: ['', 'Pinging 127.0.0.1 with 32 bytes of data:', 'Reply from 127.0.0.1: bytes=32 time<1ms TTL=128']
+  STOP -> True
+[blocked format] proposed status=blocked risk=blocked
+  run refused: 400 {'detail': 'Command is blocked as destructive and cannot be approved.'}
+[redaction] proposed status=pending risk=low
+  1 SSE lines, exit={'code': 0, 'status': 'done'}, 2.1s; first: ['key=**** ****']

@@ -523,7 +523,15 @@ def run_edit_job(ctx, payload: dict) -> dict:
             if subtitle_copy.exists():
                 raise ValueError("Subtitle copy for edit version already exists")
             shutil.copy2(original_srt, subtitle_copy)
-            filters.append(f"subtitles=filename='{subtitle_copy.name}'")
+            sub_filter = f"subtitles=filename='{subtitle_copy.name}'"
+            from tmi import effects
+            if effects.TELUGU_FONT.is_file() and effects.has_telugu(
+                    subtitle_copy.read_text(encoding="utf-8-sig", errors="replace")):
+                # Use the bundled Noto Sans Telugu (HarfBuzz-shaped by libass) instead of
+                # whatever system fallback font libass would otherwise pick.
+                sub_filter += (f":fontsdir={effects.filter_path(effects.FONT_DIR)}"
+                               ":force_style='FontName=Noto Sans Telugu'")
+            filters.append(sub_filter)
         if "logo" in selected:
             logo = checked_asset("logo")
             command += ["-i", str(logo)]
@@ -576,7 +584,9 @@ def run_edit_job(ctx, payload: dict) -> dict:
     project["versions"].append(entry)
     if operation == "extract_audio":
         project["active_audio"] = str(output)
-    elif project.get("active_video") == str(source):
+    elif project.get("active_video") and Path(project["active_video"]).resolve() == source:
+        # Compare resolved paths: the stored path may be a Windows 8.3 short form
+        # (e.g. TECH-G~1) while ``source`` was resolved to its long form.
         project["active_video"] = str(output)
     write_json(project_file, project)
     return {"status": "done", "project_id": project_id, "operation": operation,

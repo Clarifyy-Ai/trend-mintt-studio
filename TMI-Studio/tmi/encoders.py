@@ -223,7 +223,13 @@ def scale_filter(profile: str) -> str | None:
     if not size:
         return None
     w, h = size
-    return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+    vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+    if profile == "hdr10":
+        # Convert the SDR BT.709 master into PQ/BT.2020 (SDR white -> 203 nits, BT.2408);
+        # tagging alone would display SDR white near peak brightness.
+        vf += (",format=yuv420p10le,zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:"
+               "t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=203,format=yuv420p10le")
+    return vf
 
 
 def is_gpu(args: list[str]) -> bool:

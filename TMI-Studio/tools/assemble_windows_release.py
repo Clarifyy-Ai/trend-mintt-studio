@@ -69,9 +69,19 @@ def validate_package(folder: Path) -> list[str]:
     return list(REQUIRED_FILES)
 
 
-def assemble(build: Path = BUILD, release: Path = RELEASE) -> Path:
+def set_aside(release: Path) -> Path:
+    """Rename an existing release folder to a timestamped .prev sibling (never deletes)."""
+    import time
+    target = release.with_name(f"{release.name}.prev-{time.strftime('%Y%m%d-%H%M%S')}")
+    release.rename(target)
+    return target
+
+
+def assemble(build: Path = BUILD, release: Path = RELEASE, replace: bool = False) -> Path:
     if not (build / "TMI Studio.exe").is_file():
         raise FileNotFoundError(f"Build the web executable first: {build}")
+    if release.exists() and replace:
+        print(f"Previous release moved to: {set_aside(release)}")
     if release.exists():
         raise FileExistsError(f"Release folder already exists; inspect it before replacing: {release}")
     release.parent.mkdir(parents=True, exist_ok=True)
@@ -100,9 +110,11 @@ def assemble(build: Path = BUILD, release: Path = RELEASE) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="Validate the existing assembled folder")
+    parser.add_argument("--replace", action="store_true",
+                        help="Rename an existing release folder to a timestamped .prev folder first")
     args = parser.parse_args(argv)
     try:
-        folder = RELEASE if args.check else assemble()
+        folder = RELEASE if args.check else assemble(replace=args.replace)
         checked = validate_package(folder)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)

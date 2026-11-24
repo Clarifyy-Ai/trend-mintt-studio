@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 MAX_NODES = 200
 MAX_DEPTH = 8
 MAX_FIELD = 120
+SNAPSHOT_BUDGET_S = 20.0  # hard wall-clock cap on one UIA tree walk (large windows are slow)
 MAX_TYPE_CHARS = 5_000
 DENY_WORDS = {"no", "n", "deny", "denied", "false", "0", "cancel", "reject"}
 AFFIRMATIVE_WORDS = {"yes", "y", "allow", "approve", "confirmed", "true", "1"}
@@ -101,6 +102,17 @@ def resolve_app(name: str, approved_path: str | None = None) -> str:
 
 
 # ---- backend (pywinauto UIA) -------------------------------------------------------
+def _require_input_desktop() -> None:
+    """Keyboard input is silently discarded while the PC is locked (no foreground window)."""
+    try:
+        if os.name == "nt" and not ctypes.windll.user32.GetForegroundWindow():
+            raise DesktopError("the desktop is locked or on a secure screen; key presses cannot be delivered")
+    except DesktopError:
+        raise
+    except Exception:
+        pass
+
+
 def _process_name(pid: int) -> str:
     try:
         k32 = ctypes.windll.kernel32
@@ -127,7 +139,34 @@ class PywinautoBackend:
         self._desktop = Desktop(backend="uia")
 
     def windows(self) -> list:
-        return [w for w in self._desktop.windows() if w.element_info.name]
+        # Desktop(backend="uia").windows() walks the UIA root and can take 10-15 s when any
+        # top-level window is slow to answer (it made every snapshot/type/keys call take 30 s+
+        # and the real Notepad test hang). EnumWindows is ~instant; wrap only visible titled ones.
+        try:
+            from ctypes import wintypes
+            from pywinauto.controls.uiawrapper import UIAWrapper
+            from pywinauto.uia_element_info import UIAElementInfo
+            user32 = ctypes.windll.user32
+            handles: list[int] = []
+            proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _cb(h, _l):
+                if user32.IsWindowVisible(h) and user32.GetWindowTextLengthW(h) > 0:
+                    handles.append(h)
+                return True
+
+            user32.EnumWindows(proto(_cb), 0)
+            out = []
+            for h in handles:
+                try:
+                    w = UIAWrapper(UIAElementInfo(h))
+                    if w.element_info.name:
+                        out.append(w)
+                except Exception:
+                    continue
+            return out
+        except Exception:
+            return [w for w in self._desktop.windows() if w.element_info.name]
 
     def info(self, el) -> dict:
         ei = el.element_info
@@ -156,14 +195,29 @@ class PywinautoBackend:
             el.click_input()
 
     def type_text(self, el, text: str) -> None:
-        el.set_focus()
+        # UIA ValuePattern first: works for Win11 Notepad's Document, needs no keyboard focus and
+        # still works while the workstation is locked (synthetic keys are silently dropped then).
+        try:
+            el.iface_value.SetValue(text)
+            if el.iface_value.CurrentValue == text:
+                return
+        except Exception:
+            pass
+        try:
+            el.set_focus()
+        except Exception:
+            pass
         try:
             el.set_edit_text(text)
+            return
         except Exception:
-            el.type_keys(text, with_spaces=True, with_newlines=True, pause=0.01)
+            pass
+        _require_input_desktop()
+        el.type_keys(text, with_spaces=True, with_newlines=True, pause=0.01)
 
     def send_keys(self, keys: str) -> None:
         from pywinauto.keyboard import send_keys
+        _require_input_desktop()
         send_keys(keys)
 
     def screenshot(self, el, path: Path) -> None:
@@ -275,10 +329,11 @@ class DesktopController:
             self._target_identity = (wi["handle"], wi["pid"], wi["process"], wi["name"])
             nodes: list[dict] = []
             truncated = False
+            deadline = time.monotonic() + SNAPSHOT_BUDGET_S
 
             def walk(el, depth: int):
                 nonlocal truncated
-                if len(nodes) >= max_nodes:
+                if len(nodes) >= max_nodes or time.monotonic() > deadline:
                     truncated = True
                     return
                 i = self.backend.info(el)

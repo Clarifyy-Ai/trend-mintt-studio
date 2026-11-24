@@ -276,3 +276,20 @@ def test_browser_agent_runs_with_ollama_without_approval(tmp_path, monkeypatch):
         session.shutdown()
         s.close()
         srv.shutdown()
+
+
+def test_recover_text_tool_calls_from_qwen_json_content():
+    from tmi.providers import recover_text_tool_calls as rec
+
+    names = ["memory_add", "run_terminal_command"]
+    out = rec({"text": '```json\n{"name": "memory_add", "arguments": {"text": "x"}}\n```', "calls": []}, names)
+    assert out["calls"] == [{"id": "0", "name": "memory_add", "arguments": {"text": "x"}}] and out["text"] == ""
+    out = rec({"text": '<tool_call>\n{"name": "run_terminal_command", "arguments": "{\\"command\\": \\"dir\\"}"}\n'
+                       '</tool_call>', "calls": []}, names)
+    assert out["calls"][0]["arguments"] == {"command": "dir"}
+    plain = {"text": 'Use {"name": "memory_add"} like this', "calls": []}
+    assert rec(plain, names) is plain  # prose is never turned into a call
+    unknown = {"text": '{"name": "rm_rf", "arguments": {}}', "calls": []}
+    assert rec(unknown, names)["calls"] == []  # only offered tools
+    structured = {"text": "", "calls": [{"id": "0", "name": "memory_add", "arguments": {}}]}
+    assert rec(structured, names) is structured

@@ -33,3 +33,17 @@ def test_package_rejects_owner_secrets_but_allows_certifi_ca(tmp_path, monkeypat
     (tmp_path / ".env").write_text("SECRET=test", encoding="utf-8")
     with pytest.raises(RuntimeError, match="Private file"):
         package.validate_package(tmp_path)
+
+
+def test_set_aside_renames_never_deletes(tmp_path):
+    release = tmp_path / "TMI Studio"
+    release.mkdir()
+    (release / "keep.txt").write_text("x", encoding="utf-8")
+    moved = package.set_aside(release)
+    assert not release.exists() and (moved / "keep.txt").is_file() and ".prev-" in moved.name
+
+
+def test_installer_script_preserves_user_data():
+    iss = (package.ROOT / "installer" / "TMIStudio.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss
+    assert "TrendMinttStudio" not in iss.split("[UninstallDelete]")[-1] or "[UninstallDelete]" not in iss

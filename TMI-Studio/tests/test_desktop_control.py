@@ -189,26 +189,75 @@ def test_tools_shape_and_handler(ctl):
         dc.set_controller(None)
 
 
+def test_snapshot_has_wall_clock_budget(ctl, monkeypatch):
+    monkeypatch.setattr(dc, "SNAPSHOT_BUDGET_S", -1.0)  # already past the deadline
+    snap = ctl.snapshot("notepad")
+    assert snap["truncated"] and snap["controls"] == []
+
+
+def test_keys_refused_when_desktop_locked(monkeypatch):
+    class U:
+        @staticmethod
+        def GetForegroundWindow(): return 0
+    monkeypatch.setattr(dc.ctypes, "windll", type("W", (), {"user32": U})(), raising=False)
+    monkeypatch.setattr(dc.os, "name", "nt")
+    with pytest.raises(dc.DesktopError, match="locked"):
+        dc._require_input_desktop()
+
+
+def test_backend_type_prefers_value_pattern():
+    class Val:
+        CurrentValue = ""
+        def SetValue(self, t): Val.CurrentValue = t
+    class E:
+        iface_value = Val()
+        def set_focus(self): raise AssertionError("no focus needed")
+        def type_keys(self, *a, **k): raise AssertionError("no synthetic keys")
+    dc.PywinautoBackend.type_text(object.__new__(dc.PywinautoBackend), E(), "hi")
+    assert Val.CurrentValue == "hi"
+
+
+def _np_windows(c):
+    return [w for w in c.list_windows()["windows"] if w["process"].lower() == "notepad.exe"]
+
+
 @pytest.mark.skipif(os.environ.get("TMI_DESKTOP_REAL") != "1" or sys.platform != "win32",
                     reason="real desktop test is opt-in (TMI_DESKTOP_REAL=1)")
 def test_real_notepad(tmp_path):
+    """Opens a fresh Notepad window, types, closes it via File > Close tab > Don't save.
+
+    Never kills Notepad: on Windows 11 every Notepad window shares ONE process that also holds
+    the owner's other (possibly unsaved) tabs. Every step has a hard deadline.
+    """
     pytest.importorskip("pywinauto")
-    from pywinauto import Application
-    c = dc.DesktopController(handoff=HandoffQueue(), screenshot_dir=tmp_path)
+    c = dc.DesktopController(handoff=HandoffQueue(), screenshot_dir=tmp_path, confirm_timeout=10)
     c.set_allow_session(True)
-    pid = c.launch_app("notepad")["pid"]
-    time.sleep(2)
-    app = Application(backend="uia").connect(title_re=".*Notepad.*", timeout=10)
-    win = app.top_window()
+    before = {w["handle"] for w in _np_windows(c)}
+    c.launch_app("notepad")
+    win, deadline = None, time.monotonic() + 15
+    while time.monotonic() < deadline and win is None:
+        new = [w for w in _np_windows(c) if w["handle"] not in before]
+        win = new[0] if new else None
+        time.sleep(0.3)
+    if win is None:
+        pytest.skip("Notepad reused an existing window; refusing to type into the owner's tabs")
+    h = str(win["handle"])
+    mark = f"TMI opt-in test {int(time.time())}"
     try:
-        snap = c.snapshot(win.window_text())
+        snap = c.snapshot(h, 40)
+        assert len([n for n in snap["controls"] if n["control_type"] == "TabItem"]) <= 1
         edit = next(n for n in snap["controls"] if n["control_type"] in ("Edit", "Document"))
-        assert c.type_text(edit["ref"], "hello from TMI")["typed"]
+        assert c.type_text(edit["ref"], mark)["typed"]
+        assert any(mark in w["title"] for w in _np_windows(c) if str(w["handle"]) == h)
     finally:
-        win.close()
-        time.sleep(1)
-        try:  # "Don't save" in the save prompt
-            app.top_window().child_window(title_re="Don.?t save", control_type="Button").invoke()
-        except Exception:
-            pass
-        os.system(f"taskkill /pid {pid} /f >nul 2>&1")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and any(str(w["handle"]) == h for w in _np_windows(c)):
+            ctrls = c.snapshot(h, 120)["controls"]
+            pick = (next((n for n in ctrls if n["control_type"] == "Button"
+                          and n["name"].replace("’", "'").lower().startswith("don't save")), None)
+                    or next((n for n in ctrls if n["control_type"] == "MenuItem" and n["name"] == "Close tab"), None)
+                    or next((n for n in ctrls if n["control_type"] == "MenuItem" and n["name"] == "File"), None))
+            if pick:
+                c.click(pick["ref"])
+            time.sleep(0.7)
+        assert not any(str(w["handle"]) == h for w in _np_windows(c)), "test Notepad window left open"

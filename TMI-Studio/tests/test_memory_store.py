@@ -118,3 +118,13 @@ def test_tools(store):
     assert h["memory_search"](ctx, {"query": "kling"})["results"]
     assert h["memory_list"](ctx, {})["count"] == 1
     assert h["memory_delete"](ctx, {"id": added["memory"]["id"]})["ok"]
+
+
+def test_recall_questions_are_not_saved():
+    from tmi.memory_store import extract_candidates
+
+    assert extract_candidates("What do you remember about my channel?") == []
+    assert extract_candidates("Do you remember my name") == []
+    assert extract_candidates("నా ఛానెల్ గురించి ఏమి గుర్తుంది?") == []
+    assert extract_candidates("Remember that my channel is Trend Mintt.") == [
+        {"text": "my channel is Trend Mintt", "category": "project"}]

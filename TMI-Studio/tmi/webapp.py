@@ -55,9 +55,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tmi-web")
     parser.add_argument("--browser", action="store_true", help="Open in the default browser instead of a window")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--headless", action="store_true", help="Serve only; open no window or browser (testing)")
     args = parser.parse_args(argv)
     server, thread, url = start_server(args.port or free_port())
     webview = None
+    if args.headless:
+        try:
+            while thread.is_alive():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+        server.should_exit = True
+        thread.join(timeout=3)
+        return 0
     if not args.browser:
         try:
             import webview  # type: ignore

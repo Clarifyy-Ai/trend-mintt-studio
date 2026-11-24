@@ -262,3 +262,24 @@ def test_bad_ref_error(session, server):
     session.open(server)
     with pytest.raises(bc.BrowserError):
         session.click("e99999")
+
+
+def test_loopback_only_with_explicit_env_opt_in(monkeypatch):
+    for env, expected in (("", False), ("1", True)):
+        monkeypatch.setenv("TMI_BROWSER_ALLOW_LOOPBACK", env)
+        bc.set_session(None)
+        try:
+            assert bc.get_session().allow_loopback is expected
+        finally:
+            bc.get_session()._worker.stop()
+            bc._SESSION = None
+
+
+def test_clean_close_clears_unknown_outcome(tmp_path):
+    s = bc.BrowserSession(profile_dir=tmp_path, headless=True)
+    try:
+        s._worker.uncertain.set()
+        s.close()  # nothing open: a clean close is a known state again
+        assert not s._worker.uncertain.is_set()
+    finally:
+        s._worker.stop()

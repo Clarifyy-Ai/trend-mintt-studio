@@ -1,0 +1,79 @@
+desktop session (allow must be False => every action needs a confirm card): {'allow': False, 'available': True}
+desktop_list_windows({}) 1.9s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: launch C:\Windows\system32\notepad.exe
+desktop_launch({"name": "notepad"}) 0.5s -> ok=True 
+desktop_list_windows({}) 0.7s -> ok=True 
+notepad window: {'handle': 135162, 'title': 'Untitled - Notepad', 'process': 'Notepad.exe', 'pid': 4268, 'blocked': False}
+desktop_snapshot({"window": "135162", "max_nodes": 20}) 0.7s -> ok=True 
+editor control: {'ref': 'd3', 'depth': 2, 'name': 'Text editor', 'control_type': 'Document', 'automation_id': ''}
+  APPROVED via POST /api/handoff: Desktop action: type TMI desktop verify 1795521153 into Document 'Text editor'
+desktop_type({"ref": "d3", "text": "TMI desktop verify 1795521153"}) 2.7s -> ok=True 
+desktop_list_windows({}) 0.4s -> ok=True 
+title after typing: *TMI desktop verify 1795521153 - Notepad | contains marker: True
+desktop_snapshot({"window": "135162", "max_nodes": 20}) 0.6s -> ok=True 
+snapshot window name: *TMI desktop verify 1795521153 - Notepad
+desktop tool failed
+Traceback (most recent call last):
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\tmi\tools\desktop_control.py", line 450, in handler
+    return {"ok": True, **fn(get_controller(), args)}
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\tmi\tools\desktop_control.py", line 479, in <lambda>
+    "parameters": {**_S(window=_WIN), "required": ["window"]}, "handler": _wrap(lambda c, a: c.screenshot(a["window"]))},
+                                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\tmi\tools\desktop_control.py", line 356, in screenshot
+    self.backend.screenshot(w, path)
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\tmi\tools\desktop_control.py", line 224, in screenshot
+    el.capture_as_image().save(str(path))
+    ^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\.venv\Lib\site-packages\pywinauto\base_wrapper.py", line 565, in capture_as_image
+    pil_img_obj = ImageGrab.grab(box)
+                  ^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\TECH-GENIUSES\OneDrive\Documents\ChatGPT\trend mint\TMI-Studio\.venv\Lib\site-packages\PIL\ImageGrab.py", line 99, in grab
+    offset, size, data = Image.core.grabscreen_win32(
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+OSError: screen grab failed
+desktop_screenshot({"window": "135162"}) 0.3s -> ok=False OSError: screen grab failed
+screenshot: None
+desktop_snapshot({"window": "135162", "max_nodes": 60}) 0.7s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: click MenuItem 'File'
+desktop_click({"ref": "d14"}) 2.8s -> ok=True 
+desktop_snapshot({"window": "135162", "max_nodes": 120}) 1.0s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: click MenuItem 'Close tab'
+desktop_click({"ref": "d26"}) 0.8s -> ok=True 
+desktop_list_windows({}) 0.4s -> ok=True 
+desktop_snapshot({"window": "135162", "max_nodes": 80}) 0.9s -> ok=True 
+  save prompt found: {'ref': 'd11', 'depth': 4, 'name': "Don't save", 'control_type': 'Button', 'automation_id': 'SecondaryButton'}
+  APPROVED via POST /api/handoff: Desktop action: click Button 'Don't save'
+desktop_click({"ref": "d11"}) 2.9s -> ok=True 
+desktop_list_windows({}) 0.4s -> ok=True 
+  window closed
+closed without saving: True
+desktop_snapshot({"window": "331598", "max_nodes": 60}) 0.9s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: click MenuItem 'File'
+desktop_click({"ref": "d44"}) 2.9s -> ok=True 
+desktop_snapshot({"window": "331598", "max_nodes": 120}) 0.6s -> ok=True 
+  no File > Close tab item
+cleanup of earlier test window 331598 -> False
+desktop_snapshot({"window": "528162", "max_nodes": 60}) 0.7s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: click MenuItem 'File'
+desktop_click({"ref": "d14"}) 2.8s -> ok=True 
+desktop_snapshot({"window": "528162", "max_nodes": 120}) 1.0s -> ok=True 
+  APPROVED via POST /api/handoff: Desktop action: click MenuItem 'Close tab'
+desktop_click({"ref": "d26"}) 1.2s -> ok=True 
+desktop_list_windows({}) 0.4s -> ok=True 
+desktop_snapshot({"window": "528162", "max_nodes": 80}) 1.0s -> ok=True 
+  save prompt found: {'ref': 'd11', 'depth': 4, 'name': "Don't save", 'control_type': 'Button', 'automation_id': 'SecondaryButton'}
+  APPROVED via POST /api/handoff: Desktop action: click Button 'Don't save'
+desktop_click({"ref": "d11"}) 2.9s -> ok=True 
+desktop_list_windows({}) 0.4s -> ok=True 
+  window closed
+cleanup of earlier test window 528162 -> True
+desktop_snapshot({"window": "135162", "max_nodes": 60}) 0.3s -> ok=False no window matching '135162
+Traceback (most recent call last):
+  File "C:\Users\TECH-G~1\AppData\Local\Temp\tmiv\e2e_desk2.py", line 70, in <module>
+    print("cleanup of earlier test window", h, "->", close_tab(h))
+                                                     ^^^^^^^^^^^^
+  File "C:\Users\TECH-G~1\AppData\Local\Temp\tmiv\e2e_desk2.py", line 52, in close_tab
+    tabs=[n for n in s3["controls"] if n["control_type"]=="TabItem"]
+                     ~~^^^^^^^^^^^^
+KeyError: 'controls'

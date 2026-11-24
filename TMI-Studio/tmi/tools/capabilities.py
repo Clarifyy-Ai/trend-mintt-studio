@@ -23,7 +23,7 @@ PAID_INTENTS = {"image", "video", "research", "voice", "youtube_upload"}
 # Order matters only for message order; every matching intent is reported.
 INTENTS: list[tuple[str, str]] = [
     ("youtube_upload", r"\b(upload|publish|post)\b.*\byoutube\b|\byoutube\b.*\b(upload|publish)\b"),
-    ("video", r"\b(video|clip|animate|animation|footage|reel|shorts?)\b"),
+    ("video", r"\b(video|clip|animate|animation|footage|reels?|shorts|(?:youtube|yt) short)\b"),
     ("image", r"\b(image|images|picture|photo|thumbnail|poster|logo|illustration|draw|render|artwork)\b"),
     ("voice", r"\b(voice|voiceover|voice-over|tts|text to speech|text-to-speech|narrat\w*|speak|read aloud)\b"),
     ("research", r"\b(research|search the web|web search|look up|google|latest news|find sources|fact[- ]check)\b"),

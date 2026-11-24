@@ -1,0 +1,17 @@
+OPEN 200 {"ok": true, "title": "Example Domain", "url": "https://example.com/"}
+SNAP has Example Domain: True
+WIKI 200 {"ok": true, "title": "Wikipedia", "url": "https://www.wikipedia.org/"}
+WIKI snap title: Wikipedia | has 'Wikipedia': True | text sample: Wikipedia The Free Encyclopedia English 7,267,000+ articles 日本語 1,528,000+ 記事 Deutsch 3.168.000+ Artikel Русский 2 130 000+ статей Français 2 790 000+
+TABS new {"ok": true, "title": "Example Domain", "url": "https://example.com/"}
+TABS list {"ok": true, "tabs": [{"index": 0, "title": "Wikipedia", "url": "https://www.wikipedia.org/", "active": false}, {"index": 1, "title": "Example Domain", "url": "https://example.com/", "active": true}]}
+TABS close {"ok": true, "closed": true, "title": "Wikipedia", "url": "https://www.wikipedia.org/"}
+SHOT {"ok": true, "path": "C:\\Users\\TECH-GENIUSES\\OneDrive\\Documents\\ChatGPT\\trend mint\\TMI-Studio\\data\\media\\screenshots\\tm_browser_20261124_170411_a22ce7.png", "title": "Wikipedia", "url": "https://www.wikipedia.org/"}
+HANDOFF {"request_id": "a997e17868a1", "kind": "text", "prompt": "Enter your username / email / phone for this site.", "field_ref": "e35", "secret": false, "created_at": 1795520053.3011763, "expires_at": 1795520353.3011763, "status": "pending"}
+ submit 200 {"ok":true}
+HANDOFF {"request_id": "72f59de99575", "kind": "password", "prompt": "Enter your password for this site.", "field_ref": "e36", "secret": true, "created_at": 1795520053.998129, "expires_at": 1795520353.998129, "status": "pending"}
+ submit 200 {"ok":true}
+HANDOFF {"request_id": "ae0b58e1a566", "kind": "otp", "prompt": "Enter the verification / 2FA code sent to you.", "field_ref": "e38", "secret": true, "created_at": 1795520056.8036785, "expires_at": 1795520356.8036785, "status": "pending"}
+ submit 200 {"ok":true}
+LOGIN {"ok": true, "state": "logged_in", "steps": ["opened", "username:submitted", "password:submitted", "otp:submitted"], "title": "Dashboard", "url": "http://127.0.0.1:8899/done", "note": "Login form gone; looks logged in (best-effort)."}
+CLOSE {"ok": true, "closed": true} 1.4 s
+SECRETS in API responses: []

@@ -293,6 +293,11 @@ _EXTRACT = (
 _TELUGU = re.compile(r"(.+?)\s*(?:అని\s*)?గుర్తుంచుకో(?:ండి|ు)?|గుర్తుంచుకో(?:ండి|ు)?\s*[:,-]?\s*(.+)")
 
 
+_QUESTION = re.compile(r"\?\s*$|^\s*(?:what|which|who|whom|where|when|why|how|do|does|did|can|could|will|would|"
+                       r"should|is|are|have|has)\b|\b(?:do|did|can|could|will|would)\s+you\s+(?:still\s+)?"
+                       r"(?:remember|recall)\b|ఏమి|ఏం|ఎవరు|ఎక్కడ|ఎప్పుడు|ఎందుకు|ఎలా", re.I)
+
+
 def _guess_category(text: str) -> str:
     low = text.lower()
     if re.search(r"\b(prefer|like|love|hate|favou?rite|always|never|style|tone)\b", low):
@@ -309,8 +314,8 @@ def extract_candidates(user_message: str) -> list[dict]:
     out, seen = [], set()
     for sentence in re.split(r"(?<=[.!?।\n])\s+", user_message or ""):
         sentence = sentence.strip()
-        if not sentence:
-            continue
+        if not sentence or _QUESTION.search(sentence):
+            continue  # "what do you remember about X?" is a recall question, not a save request
         found = None
         m = _TELUGU.search(sentence)
         if m:

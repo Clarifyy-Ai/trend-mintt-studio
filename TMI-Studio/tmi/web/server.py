@@ -1392,5 +1392,6 @@ def create_app(studio=None) -> FastAPI:
         return FileResponse(STATIC_DIR / "index.html")
 
     app.include_router(__import__("tmi.web.routes_diagnostics", fromlist=["router"]).router)
+    app.include_router(__import__("tmi.web.routes_update", fromlist=["router"]).router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

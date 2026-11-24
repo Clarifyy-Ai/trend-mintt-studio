@@ -235,6 +235,17 @@ def mix_with_music(
               "-ar", str(SAMPLE_RATE), "-ac", "2", *codec, os.fspath(temp_out)])
         try:
             measured = measure_loudness(temp_out)
+            delta = TARGET_LUFS - measured["integrated_lufs"]
+            if math.isfinite(delta) and abs(delta) > 0.5:
+                # loudnorm falls back to dynamic mode (and can undershoot) when linear
+                # gain would breach the TP ceiling or LRA; correct with gain + limiter.
+                fixed = Path(tmp) / ("fixed" + output.suffix)
+                limit = 10 ** ((TARGET_TP - 0.5) / 20)
+                _run(["ffmpeg", "-y", "-hide_banner", "-i", os.fspath(temp_out), "-af",
+                      f"volume={delta:.2f}dB,alimiter=limit={limit:.4f}:attack=2:release=50:level=disabled",
+                      "-ar", str(SAMPLE_RATE), "-ac", "2", *codec, os.fspath(fixed)])
+                os.replace(fixed, temp_out)
+                measured = measure_loudness(temp_out)
             verify_loudness(measured)
         except Exception:
             temp_out.unlink(missing_ok=True)

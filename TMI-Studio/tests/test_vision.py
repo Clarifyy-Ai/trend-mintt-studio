@@ -59,7 +59,8 @@ def _json(data, status=200):
 
 
 OPENAI_OK = {"choices": [{"message": {"content": "a red square"}}]}
-TAGS = {"models": [{"name": "qwen2.5:7b"}, {"name": "llava:latest"}]}
+TAGS = {"models": [{"name": "qwen2.5:7b", "capabilities": ["completion", "tools"]},
+                   {"name": "llava:latest", "capabilities": ["completion", "vision"]}]}
 OLLAMA_OK = {"model": "llava:latest", "message": {"role": "assistant", "content": "local answer"}}
 
 
@@ -187,3 +188,20 @@ def test_ocr_and_screenshot_graceful(env, monkeypatch):
     res = vision.screenshot_and_ask(settings, gate, Fake(), question="q")
     assert res["available"] is False
     assert [t["name"] for t in vision.TOOLS] == ["vision_analyze", "vision_ocr"]
+
+
+def test_vision_model_chosen_by_capability_not_name(env):
+    """A vision model with an unfamiliar name is picked via /api/show capabilities; qwen2.5 is rejected."""
+    settings, db, gate = env
+    tags = _json({"models": [{"name": "qwen2.5:7b"}, {"name": "gemma3:4b"}]})  # older /api/tags: no capabilities
+    fake = Fake(tags, _json({"capabilities": ["completion", "tools"]}), _json({"capabilities": ["completion", "vision"]}))
+    assert vision.ollama_vision_model(settings, fake) == "gemma3:4b"
+    assert fake.calls[1]["url"].endswith("/api/show") and fake.calls[1]["body"] == {"model": "qwen2.5:7b"}
+
+
+def test_vision_capability_overrides_name(env):
+    """A model named like a candidate but reporting no vision capability is not used."""
+    settings, db, gate = env
+    fake = Fake(_json({"models": [{"name": "llava:latest", "capabilities": ["completion"]}]}))
+    with pytest.raises(Exception, match="No Ollama vision model"):
+        vision.ollama_vision_model(settings, fake)

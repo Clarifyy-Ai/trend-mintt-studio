@@ -155,17 +155,30 @@ def _gemini(settings, gate, transport, images, question, model, approval_id, epi
 def ollama_vision_model(settings, transport=None) -> str:
     """Configured or first installed candidate vision model per /api/tags; raises if none installed."""
     try:
-        installed = P.ollama_list_models(settings, transport)
+        info = P.ollama_list_model_info(settings, transport)
     except Exception as exc:  # noqa: BLE001
         raise ProviderError(f"Ollama is not reachable ({type(exc).__name__}); no local vision model.") from exc
+    installed = [i["name"] for i in info]
     wanted = (getattr(settings, "models", {}) or {}).get("ollama_vision") or os.environ.get(OLLAMA_VISION_MODEL_ENV)
-    candidates = (wanted,) if wanted else OLLAMA_VISION_CANDIDATES
-    for cand in candidates:
+    if wanted:
         for name in installed:
-            if name == cand or name == cand + ":latest" or (":" not in cand and name.startswith(cand + ":")):
+            if name == wanted or name == wanted + ":latest" or (":" not in wanted and name.startswith(wanted + ":")):
                 return name
-    raise ProviderError(f"No Ollama vision model installed (looked for {', '.join(candidates)}). "
-                        f"Install one, e.g. `ollama pull {candidates[0]}`.")
+        raise ProviderError(f"No Ollama vision model installed (looked for {wanted}). "
+                            f"Install one, e.g. `ollama pull {wanted}`.")
+    # Prefer what Ollama itself reports ("capabilities" in /api/tags, else /api/show); name match only when unreported.
+    caps = {}
+    for item in info:
+        caps[item["name"]] = item["capabilities"] if item["capabilities"] is not None             else P.ollama_model_capabilities(settings, item["name"], transport)
+    for name in installed:
+        if caps.get(name) is not None and "vision" in caps[name]:
+            return name
+    for cand in OLLAMA_VISION_CANDIDATES:
+        for name in installed:
+            if caps.get(name) is None and (name == cand or name == cand + ":latest" or name.startswith(cand + ":")):
+                return name
+    raise ProviderError(f"No Ollama vision model installed (looked for a model with the 'vision' capability or "
+                        f"{', '.join(OLLAMA_VISION_CANDIDATES)}). Install one, e.g. `ollama pull llava`.")
 
 
 def _ollama(settings, gate, transport, images, question, episode_id):

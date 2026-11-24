@@ -515,11 +515,14 @@ def _provider_step(ctx, agent: dict, messages: list[dict], tools: list[Tool], *,
         offered = [{"type": "function", "function": {"name": item.name,
                     "description": item.description, "parameters": item.schema()}} for item in tools]
         model = agent["model"] if agent["provider"] == "ollama" else ""
+        from tmi.providers import recover_text_tool_calls
         if stream:
-            return ollama_chat_stream(ctx.settings, stream, messages=messages, model=model,
-                                      tools=None if final else offered, on_token=on_token)
-        return ollama_chat(ctx.settings, ctx.transport, messages=messages, model=model,
-                           tools=None if final else offered)
+            result = ollama_chat_stream(ctx.settings, stream, messages=messages, model=model,
+                                        tools=None if final else offered, on_token=on_token)
+        else:
+            result = ollama_chat(ctx.settings, ctx.transport, messages=messages, model=model,
+                                 tools=None if final else offered)
+        return result if final else recover_text_tool_calls(result, [item.name for item in tools])
     if provider == "openai":
         offered = [{"type": "function", "function": {"name": item.name,
                     "description": item.description, "parameters": item.schema()}} for item in tools]

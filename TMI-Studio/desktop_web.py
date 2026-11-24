@@ -12,7 +12,8 @@ def main() -> int:
     home = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "TrendMinttStudio"
-        local.mkdir(parents=True, exist_ok=True)
+        if not (os.environ.get("TMI_DATA_DIR") and os.environ.get("TMI_ENV_FILE")):
+            local.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("TMI_DATA_DIR", str(local / "data"))
         os.environ.setdefault("TMI_ENV_FILE", str(local / ".env"))
     tools = home / "tools"
@@ -22,7 +23,12 @@ def main() -> int:
     try:
         from tmi.webapp import main as web_main
 
-        return web_main([]) or 0
+        args: list[str] = []
+        if os.environ.get("TMI_WEB_PORT", "").isdigit():  # fixed port for install verification
+            args += ["--port", os.environ["TMI_WEB_PORT"]]
+        if os.environ.get("TMI_WEB_HEADLESS") == "1":
+            args.append("--headless")
+        return web_main(args) or 0
     except Exception:
         log = home / "data" / "startup_error.log"
         log.parent.mkdir(parents=True, exist_ok=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -563,6 +564,45 @@ def _parse_ollama_calls(message: dict) -> list[dict]:
     return calls
 
 
+_TOOL_JSON_FENCE = re.compile(r"^\s*(?:```(?:json)?|<tool_call>)\s*|\s*(?:```|</tool_call>)\s*$", re.I)
+
+
+def recover_text_tool_calls(result: dict, tool_names) -> dict:
+    """Small local models (qwen2.5) sometimes print a tool call as JSON in the reply text
+    instead of a structured tool_calls entry. Turn such a reply into real calls, but only
+    when the whole reply is that JSON and every name is an offered tool."""
+    if result.get("calls") or not (result.get("text") or "").strip():
+        return result
+    names = set(tool_names or ())
+    body = result["text"].strip()
+    chunks = [c for c in re.split(r"</tool_call>\s*<tool_call>", body)] if "<tool_call>" in body else [body]
+    calls = []
+    for chunk in chunks:
+        chunk = _TOOL_JSON_FENCE.sub("", chunk.strip()).strip()
+        try:
+            data = json.loads(chunk)
+        except (json.JSONDecodeError, ValueError):
+            return result
+        items = data if isinstance(data, list) else [data]
+        for item in items:
+            if not isinstance(item, dict):
+                return result
+            fn = item.get("function") if isinstance(item.get("function"), dict) else item
+            name = fn.get("name")
+            args = fn.get("arguments", fn.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args or "{}")
+                except json.JSONDecodeError:
+                    return result
+            if name not in names or not isinstance(args, dict):
+                return result
+            calls.append({"id": str(len(calls)), "name": name, "arguments": args})
+    if calls:
+        result = dict(result, calls=calls, text="")
+    return result
+
+
 def ollama_chat(settings, transport, *, messages: list[dict], model: str = "", tools: list[dict] | None = None,
                 gate: Gate | None = None, episode_id: str = "", operation: str = "chat", timeout: float = 300) -> dict:
     """POST /api/chat (stream false) with optional OpenAI-style tool schemas. Always $0, no approval."""
@@ -603,12 +643,55 @@ def _probe_transport(method, url, headers, body, timeout):
         return HttpResponse(exc.code, {}, exc.read())
 
 
-def ollama_list_models(settings=None, transport=None, timeout: float = 1.0) -> list[str]:
+def ollama_list_model_info(settings=None, transport=None, timeout: float = 1.0) -> list[dict]:
+    """[{name, capabilities (list or None)}] from /api/tags; newer Ollama reports capabilities here too."""
     response = (transport or _probe_transport)("GET", ollama_base_url(settings) + "/api/tags", {}, None, timeout)
     if response.status >= 400:
         raise ProviderError(f"Ollama /api/tags HTTP {response.status}")
     data = decode_json(response)
-    return [item.get("name") or item.get("model") for item in data.get("models") or [] if isinstance(item, dict)]
+    out = []
+    for item in data.get("models") or []:
+        if isinstance(item, dict):
+            caps = item.get("capabilities")
+            out.append({"name": item.get("name") or item.get("model"),
+                        "capabilities": [str(c).lower() for c in caps] if isinstance(caps, list) else None})
+    return out
+
+
+def ollama_list_models(settings=None, transport=None, timeout: float = 1.0) -> list[str]:
+    return [item["name"] for item in ollama_list_model_info(settings, transport, timeout)]
+
+
+_CAPS_CACHE: dict[tuple[str, str], list[str] | None] = {}
+
+
+def ollama_model_capabilities(settings=None, model: str = "", transport=None, timeout: float = 2.0) -> list[str] | None:
+    """Capabilities from POST /api/show (e.g. ["completion", "tools", "vision"]).
+
+    Returns None when Ollama is unreachable, the model is unknown, or this Ollama
+    version does not report capabilities, so callers can fall back to name matching.
+    """
+    name = ollama_model(settings, model)
+    try:
+        base = ollama_base_url(settings)
+    except ProviderError:
+        return None
+    key = (base, name)
+    if transport is None and key in _CAPS_CACHE:
+        return _CAPS_CACHE[key]
+    caps = None
+    try:
+        response = (transport or _probe_transport)("POST", base + "/api/show", {"Content-Type": "application/json"},
+                                                   json.dumps({"model": name}).encode(), timeout)
+        if response.status < 400:
+            raw = decode_json(response).get("capabilities")
+            if isinstance(raw, list):
+                caps = [str(c).lower() for c in raw]
+    except Exception:  # noqa: BLE001 - probe only
+        return None
+    if transport is None and caps is not None:
+        _CAPS_CACHE[key] = caps
+    return caps
 
 
 def ollama_status(settings=None, transport=None, *, refresh: bool = False) -> dict:
