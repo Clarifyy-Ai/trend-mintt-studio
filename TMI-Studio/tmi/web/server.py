@@ -448,7 +448,7 @@ def create_app(studio=None) -> FastAPI:
         if decision not in ("approve", "deny"):
             raise HTTPException(400, "decision must be approve or deny")
         try:
-            result = auto_agent.resolve(studio, run_id, decision)
+            result = auto_agent.resolve(studio, run_id, decision, body.get("value"))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         _auto_enqueue(run_id)

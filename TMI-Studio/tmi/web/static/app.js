@@ -224,6 +224,11 @@
       <div class="step-body">${s.result ? `<div class="muted">${esc(s.result)}</div>` : ""}${s.ui && s.ui.job_id ? `<div class="muted">Background job ${esc(s.ui.job_id)} &mdash; see Jobs.</div>` : ""}<div class="step-term"></div></div></details>`;
   }
   function pendingHtml(p) {
+    if (p.kind === "secret") {
+      return `<div class="approval inline confirm"><div class="info"><b>${esc(p.title || "Add API key")}</b><small>${esc(p.reason || "")} Saved only on this computer; never shown in chat or sent to the AI.</small></div>
+        <input type="password" data-secret autocomplete="off" spellcheck="false" placeholder="Paste key">
+        <button class="btn" data-d="deny">Skip</button><button class="btn primary" data-d="approve">Save key</button></div>`;
+    }
     if (p.kind === "spend") {
       const a = p.approval || {};
       return `<div class="approval inline" data-id="${esc(a.id)}"><div class="info"><b>Approve paid call: ${esc(a.provider)} · ${esc(a.operation)}</b><small>${esc(a.note || "")}</small></div>
@@ -267,8 +272,8 @@
         const p = d.pending; slot.innerHTML = p ? pendingHtml(p) : ""; typing.hidden = !!p;
         slot.querySelectorAll("[data-d]").forEach((b) => (b.onclick = async () => {
           slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = true));
-          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d } }); slot.innerHTML = ""; }
-          catch (e) { toast(e.message, true); }
+          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d, value: ($("input[data-secret]", slot) || {}).value } }); slot.innerHTML = ""; }
+          catch (e) { toast(e.message, true); slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = false)); }
         }));
         scrollDown();
       });
@@ -312,8 +317,8 @@
         slot.innerHTML = v.pending ? pendingHtml(v.pending) : ""; shownPending = psig;
         slot.querySelectorAll("[data-d]").forEach((b) => (b.onclick = async () => {
           slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = true));
-          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d } }); slot.innerHTML = ""; shownPending = ""; }
-          catch (e) { toast(e.message, true); }
+          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d, value: ($("input[data-secret]", slot) || {}).value } }); slot.innerHTML = ""; shownPending = ""; }
+          catch (e) { toast(e.message, true); slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = false)); }
         }));
         scrollDown();
       }

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "dist-web" / "TMI Studio"
 RELEASE = ROOT / "dist-web-complete" / "TMI Studio"
 RESOURCE_DIRS = ("assets", "brand", "config", "docs")
+ROOT_DOCS = ("README.md", "PRIVACY.md", "TERMS.md")
 REQUIRED_FILES = (
     "TMI Studio.exe",
     "_internal/python311.dll",
@@ -26,6 +27,8 @@ REQUIRED_FILES = (
     "brand/trend_mintt_icon.ico",
     "tools/ffmpeg.exe",
     "tools/ffprobe.exe",
+    "PRIVACY.md",
+    "TERMS.md",
 )
 
 
@@ -91,6 +94,8 @@ def assemble(build: Path = BUILD, release: Path = RELEASE, replace: bool = False
         if not src.is_dir():
             raise FileNotFoundError(f"Required source resource missing: {src}")
         shutil.copytree(src, release / name, dirs_exist_ok=True)
+    for name in ROOT_DOCS:
+        shutil.copy2(ROOT / name, release / name)
     tool_dir = release / "tools"
     tool_dir.mkdir(exist_ok=True)
     for name in ("ffmpeg.exe", "ffprobe.exe"):

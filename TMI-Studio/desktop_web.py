@@ -20,6 +20,29 @@ def main() -> int:
     if tools.is_dir():
         os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
     os.chdir(home)
+    log_dir = Path(os.environ.get("TMI_DATA_DIR") or home / "data") / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        import faulthandler
+
+        crash = open(log_dir / "crash.log", "a", encoding="utf-8")  # noqa: SIM115 - lives for the process
+        faulthandler.enable(crash)
+
+        def _hook(kind, value, tb):
+            from datetime import datetime
+
+            text = "".join(traceback.format_exception(kind, value, tb))
+            try:
+                from tmi.redact import redact
+                text = redact(text)
+            except Exception:
+                pass
+            crash.write("\n--- " + datetime.now().isoformat(timespec="seconds") + " ---\n" + text)
+            crash.flush()
+
+        sys.excepthook = _hook
+    except OSError:
+        pass
     try:
         from tmi.webapp import main as web_main
 
@@ -30,7 +53,7 @@ def main() -> int:
             args.append("--headless")
         return web_main(args) or 0
     except Exception:
-        log = home / "data" / "startup_error.log"
+        log = log_dir / "startup_error.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(traceback.format_exc(), encoding="utf-8")
         try:

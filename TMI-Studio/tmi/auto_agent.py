@@ -28,7 +28,7 @@ MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".m
 SYSTEM = ("You are Trend Mintt, a local AI studio assistant. Pick tools yourself when they help; "
           "otherwise just answer. Paid tools and patches pause for the owner's approval; terminal "
           "commands are only proposed for the owner to run. If a tool says something is missing, "
-          "relay that one line. Never claim work is done unless a tool confirmed it. Be concise.")
+          "relay that one line. If a tool needs an API key that is not set, call request_api_key so the owner can paste it into a secure field; never ask them to type a key into the chat. Never claim work is done unless a tool confirmed it. Be concise.")
 
 _TRANSIENT = ("code_workspace", "authorized_code_assist", "code_assist", "tokens", "cancel")
 _DIRS: set[str] = set()
@@ -563,8 +563,41 @@ def _desktop_tool(name: str):
     return handler
 
 
+# ---------------------------------------------------------------- API keys asked for in chat
+def _t_request_api_key(studio, run, args):
+    """Pause on a masked key card. The value goes straight to .env; it never enters the transcript."""
+    from tmi.config import KEY_NAMES, PROVIDER_KEY_NAMES
+
+    name = str(args.get("key_name", "")).strip()
+    name = PROVIDER_KEY_NAMES.get(name.lower(), name).upper()
+    if name not in KEY_NAMES:
+        return {"error": f"Unknown key name. Use one of: {', '.join(KEY_NAMES)}"}
+    if studio.settings.key_set(name):
+        return {"result": f"{name} is already saved. Use it; ask again only if a call reports it invalid."}
+    reason = str(args.get("reason", ""))[:300]
+    return {"__pause__": {"kind": "secret", "key_name": name, "reason": reason,
+                          "title": f"Add {name}", "action": {"do": "secret", "key_name": name}}}
+
+
+def save_secret(studio, key_name: str, value: str) -> None:
+    from tmi.config import KEY_NAMES, settings_env_path, write_env_file
+
+    value = (value or "").strip()
+    if key_name not in KEY_NAMES or not value or len(value) > 4096:
+        raise ValueError("Key value is empty or too long")
+    path = studio.settings.env_file or settings_env_path(studio.settings.project_root)
+    write_env_file(Path(path), {key_name: value})
+    studio.settings.keys[key_name] = value  # in place: keeps every other loaded setting unchanged
+    if getattr(studio, "jobs", None) is not None:
+        studio.jobs.secrets = studio.settings.secret_values()
+
+
 _STR_ARR = {"type": "array", "items": {"type": "string"}}
 EXTRA_TOOLS = [
+    AutoTool("request_api_key", "Ask the owner to securely add a missing API key (e.g. OPENAI_API_KEY, "
+             "ELEVENLABS_API_KEY, or a provider name like 'gemini'). Shows a masked input card.",
+             {"key_name": _s(), "reason": _s("one line: what the key is needed for")}, ["key_name"],
+             _t_request_api_key),
     AutoTool("memory_add", "Save a lasting fact/preference about the user (no secrets).",
              {"text": _s(), "category": _s("preference|fact|project|person")}, ["text"], _t_memory_add),
     AutoTool("memory_search", "Search saved memories.", {"query": _s()}, ["query"], _t_memory_search),
@@ -826,6 +859,11 @@ def _task_final(studio, run) -> None:
     _task(studio, run, status, final=run.get("final", "")[:2000])
 
 
+def _askable_key(blocker: str) -> bool:
+    from tmi.config import KEY_NAMES
+    return any(name in (blocker or "") for name in KEY_NAMES)
+
+
 def _preflight_block(studio, run, text: str) -> str | None:
     """Zero-token check of what the request clearly needs. Returns the blocker reply or None."""
     from tmi import preflight
@@ -837,6 +875,8 @@ def _preflight_block(studio, run, text: str) -> str | None:
                                   transport=getattr(studio, "transport", None))
             _task(studio, run, validation={"tool": "preflight", "id": f"preflight_{intent}",
                                             "passed": res["ok"], "detail": res["blocker"] or "ok"})
+            if not res["ok"] and res["type"] == "missing_key" and _askable_key(res["blocker"]):
+                continue  # the model asks for it with request_api_key instead of sending the owner to Settings
             if not res["ok"] and res["type"] in START_BLOCK_TYPES:
                 return f"Can't do this yet: {res['blocker']} {res['hint']}"
     except Exception:  # noqa: BLE001 - preflight must never break chat
@@ -1245,7 +1285,7 @@ def advance(studio, run_id: str) -> dict:
             return view(run)
 
 
-def resolve(studio, run_id: str, decision: str) -> dict:
+def resolve(studio, run_id: str, decision: str, value: str | None = None) -> dict:
     """Owner approves or denies the pending step. Returns the run view; caller then calls advance()."""
     bind(studio)
     run = RUNS.get(run_id)
@@ -1257,6 +1297,16 @@ def resolve(studio, run_id: str, decision: str) -> dict:
             raise ValueError("Nothing is waiting for approval")
         call = pending["call"]
         approved = decision == "approve"
+        if pending["kind"] == "secret":
+            if approved:
+                save_secret(studio, pending["key_name"], value or "")  # ValueError -> 400, run stays paused
+            run["pending"] = None
+            run["status"] = "running"
+            run["steps"][-1]["status"] = "done" if approved else "denied"
+            _feed(studio, run, call, {"result": f"{pending['key_name']} saved locally. Retry the step that needed it."}
+                  if approved else {"error": "The owner skipped adding this key. Do not ask again this run."})
+            _persist(run, studio)
+            return view(run)
         if pending["kind"] == "spend":
             row = studio.db.get_approval(pending["approval_id"])
             if approved and row["status"] == "pending":
