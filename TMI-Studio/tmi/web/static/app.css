@@ -311,3 +311,4 @@ body.code-mode .main { display: none; }
 .speak-btn:disabled { opacity: .3; cursor: wait; }
 .mem-text { width: 100%; background: transparent; border: 1px solid transparent; color: inherit; font: inherit; padding: 2px 4px; border-radius: 4px; }
 .mem-text:focus { border-color: var(--accent, #9be15d); outline: none; }
+

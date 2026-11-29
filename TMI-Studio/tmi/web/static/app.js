@@ -2,6 +2,8 @@
 (() => {
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
+  // Voice mode (voice_mode.js) listens to agent runs through these hooks.
+  const vhook = (n, ...a) => { try { const h = window.TMIVoiceHook; if (h && h[n]) h[n](...a); } catch (e) { console.error(e); } };
   const state = { agent: null, conv: null, convs: [], mode: "chat", tools: [], busy: false, attachments: [], jobsTimer: null };
   const MODES = [
     { id: "chat", label: "Auto", match: null, ph: "Ask anything — I'll pick the tools (images, research, browser, code, terminal)..." },
@@ -205,15 +207,16 @@
     }
     if (!approvalId) $("#messages").appendChild(msgEl("user", esc(text)));
     if (r.run_id) return runAuto(r.run_id);
-    const ph = pending(); refreshJobs();
+    const ph = pending(); refreshJobs(); vhook("run", "job:" + r.job_id);
     const job = await waitJob(r.job_id);
     const rows = await api(`/api/conversations/${state.conv}/messages`).then((d) => d.messages);
     const last = [...rows].reverse().find((m) => m.role === "assistant");
     ph.remove(); renderMessages(rows.slice(0, rows.length - (last && rows[rows.length - 1] === last ? 1 : 0)));
     if (last && rows[rows.length - 1] === last) {
       const el = msgEl("assistant", "", last.mock ? "mock reply" : ""); $("#messages").appendChild(el);
+      vhook("done", "job:" + r.job_id, last.content);
       await typeOut($(".bubble", el), last.content);
-    } else if (job.status !== "done") toast("Chat " + job.status + (job.error ? ": " + job.error : ""), true);
+    } else { vhook("done", "job:" + r.job_id, job.status === "done" ? "" : "Error: " + job.status); if (job.status !== "done") toast("Chat " + job.status + (job.error ? ": " + job.error : ""), true); }
     loadConversations(); refreshJobs();
   }
 
@@ -248,12 +251,13 @@
     const stepsBox = $(".steps", el), slot = $(".pending-slot", el), typing = $(".typing", el), fin = $(".final", el), ctl = $(".stream-ctl", el);
     const steps = [], termDone = new Set();
     let text = "", turn = 0, timer = null, gotAny = false, closed = false;
+    vhook("run", runId);
     const render = () => { timer = null; fin.innerHTML = markdown(text); fin.classList.add("caret"); scrollDown(); };
     const schedule = () => { if (!timer) timer = setTimeout(render, 60); };
     ctl.querySelector("[data-stop]").onclick = () => api(`/api/auto/runs/${runId}/cancel`, { method: "POST" }).catch((e) => toast(e.message, true));
     return new Promise((resolve) => {
       const es = new EventSource(`/api/auto/runs/${runId}/stream`);
-      const finish = () => { closed = true; es.close(); if (timer) clearTimeout(timer); timer = null; fin.classList.remove("caret"); typing.remove(); ctl.remove(); slot.innerHTML = ""; scrollDown(); loadConversations(); refreshJobs(); resolve(); };
+      const finish = () => { vhook("done", runId, text); closed = true; es.close(); if (timer) clearTimeout(timer); timer = null; fin.classList.remove("caret"); typing.remove(); ctl.remove(); slot.innerHTML = ""; scrollDown(); loadConversations(); refreshJobs(); resolve(); };
       const on = (name, fn) => es.addEventListener(name, (e) => { gotAny = true; try { fn(JSON.parse(e.data)); } catch (err) { console.error(err); } });
       on("token", (d) => { typing.hidden = true; if (d.turn !== turn) { turn = d.turn; text = ""; } text += d.text; schedule(); });
       on("step", (d) => {
@@ -272,9 +276,10 @@
         const p = d.pending; slot.innerHTML = p ? pendingHtml(p) : ""; typing.hidden = !!p;
         slot.querySelectorAll("[data-d]").forEach((b) => (b.onclick = async () => {
           slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = true));
-          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d, value: ($("input[data-secret]", slot) || {}).value } }); slot.innerHTML = ""; }
+          try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d, value: ($("input[data-secret]", slot) || {}).value } }); slot.innerHTML = ""; vhook("pending", runId, null, slot); }
           catch (e) { toast(e.message, true); slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = false)); }
         }));
+        vhook("pending", runId, p || null, slot);
         scrollDown();
       });
       on("final", (d) => {
@@ -293,7 +298,7 @@
   }
 
   async function runAutoPoll(runId) {
-    $("#empty").hidden = true;
+    $("#empty").hidden = true; vhook("run", runId);
     const el = msgEl("assistant", `<div class="steps"></div><div class="pending-slot"></div><div class="typing"><i></i><i></i><i></i></div><div class="final"></div><div class="media-out"></div>`);
     $("#messages").appendChild(el); scrollDown(); refreshJobs();
     const stepsBox = $(".steps", el), slot = $(".pending-slot", el), typing = $(".typing", el);
@@ -314,7 +319,7 @@
       }
       const psig = v.pending ? JSON.stringify(v.pending) : "";
       if (psig !== shownPending) {
-        slot.innerHTML = v.pending ? pendingHtml(v.pending) : ""; shownPending = psig;
+        slot.innerHTML = v.pending ? pendingHtml(v.pending) : ""; shownPending = psig; vhook("pending", runId, v.pending || null, slot);
         slot.querySelectorAll("[data-d]").forEach((b) => (b.onclick = async () => {
           slot.querySelectorAll("[data-d]").forEach((x) => (x.disabled = true));
           try { await api(`/api/auto/runs/${runId}/resolve`, { method: "POST", body: { decision: b.dataset.d, value: ($("input[data-secret]", slot) || {}).value } }); slot.innerHTML = ""; shownPending = ""; }
@@ -325,6 +330,7 @@
       typing.hidden = v.status === "awaiting_approval";
       if (!["done", "error", "cancelled"].includes(v.status) && v.stream_text) { typing.hidden = true; $(".final", el).innerHTML = markdown(v.stream_text); $(".final", el).classList.add("caret"); }
       if (v.status === "done" || v.status === "error" || v.status === "cancelled") {
+        vhook("done", runId, v.status === "error" ? "Error: " + v.error : v.final || "");
         typing.remove(); slot.innerHTML = ""; $(".final", el).classList.remove("caret");
         $(".final", el).innerHTML = markdown(v.status === "error" ? (v.final ? v.final + "\n\n" : "") + "Error: " + v.error : v.final);
         if (v.media.length) $(".media-out", el).innerHTML = v.media.map(mediaHtml).join("");
@@ -396,6 +402,15 @@
     } catch (e) { ph.remove(); $("#messages").appendChild(msgEl("assistant", `<p>${esc(e.message)}</p>`, "vision")); }
   }
 
+  // Voice mode sends transcripts to the Auto agent (same path as typing in Auto mode).
+  window.TMIApp = {
+    toast: (m, bad) => toast(m, bad),
+    busy: () => state.busy,
+    sendVoice: (text) => withBusy(async () => {
+      if (!state.conv) { const c = await api("/api/conversations", { method: "POST", body: {} }); state.conv = c.id; }
+      await sendChat(text, "", true);
+    }),
+  };
   async function withBusy(fn) {
     state.busy = true; $("#sendBtn").disabled = true;
     try { await fn(); } catch (e) { toast(e.message, true); $(".typing") && $(".typing").closest(".msg").remove(); }
@@ -528,6 +543,7 @@
       } catch (err) { toast(err.message, true); }
     };
     $("#approvals").appendChild(el);
+    vhook("card", a, el);
   }
   async function loadPendingApprovals() {
     try {

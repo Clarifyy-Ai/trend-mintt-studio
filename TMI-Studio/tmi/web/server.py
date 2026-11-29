@@ -176,6 +176,7 @@ def create_app(studio=None) -> FastAPI:
     from tmi.web.routes_tasks import router as _tasks_router; app.include_router(_tasks_router)  # noqa: E702
     app.include_router(importlib.import_module("tmi.web.routes_timeline").router)
     app.include_router(importlib.import_module("tmi.web.routes_budget_voice").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_voice_mode").build_router(app, studio))
     # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
     # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
     app.state.local_session = os.environ.get("TMI_WEB_TOKEN") or secrets.token_urlsafe(32)

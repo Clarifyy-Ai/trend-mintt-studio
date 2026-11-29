@@ -15,6 +15,12 @@ type LiveItem =
   | { id: string; kind: "job"; jobId: string }
   | { id: string; kind: "error"; message: string };
 
+/** Hands-free voice mode (/static/voice_mode.js, loaded by index.html) observes runs through these hooks. */
+type VoiceHook = Record<string, ((...a: unknown[]) => void) | undefined>;
+const vhook = (name: string, ...args: unknown[]) => {
+  try { (window as unknown as { TMIVoiceHook?: VoiceHook }).TMIVoiceHook?.[name]?.(...args); } catch (e) { console.error(e); }
+};
+
 let seq = 0;
 const nextId = () => `li${++seq}`;
 
@@ -92,13 +98,17 @@ export default function Chat() {
 
   const startRun = useCallback((runId: string) => {
     setItems((cur) => [...cur, { id: nextId(), kind: "run", run: initialRun(runId) }]);
+    vhook("run", runId);
     streams.current.push(streamRun(runId, (ev) => updateRun(runId, ev)));
   }, [updateRun]);
 
   const waitJob = useCallback(async (jobId: string, itemId: string) => {
+    vhook("run", `job:${jobId}`);
+    let failed = "";
     for (let i = 0; i < 1800; i++) {
       const j = await api.jobs.get(jobId);
       if (["done", "error", "failed", "cancelled", "interrupted"].includes(j.status)) {
+        if (j.status !== "done") failed = `${j.status}${j.error ? `: ${j.error}` : ""}`;
         if (j.status !== "done") setItems((cur) => [...cur, { id: nextId(), kind: "error", message: `${j.status}${j.error ? `: ${j.error}` : ""}` }]);
         break;
       }
@@ -106,6 +116,11 @@ export default function Chat() {
     }
     await qc.invalidateQueries({ queryKey: ["messages", conv] });
     setItems((cur) => cur.filter((it) => it.id !== itemId && it.kind !== "user"));
+    let reply = failed ? `Error: ${failed}` : "";
+    if (!failed && conv) {
+      try { const ms = await api.conversations.messages(conv); reply = [...ms].reverse().find((m) => m.role === "assistant")?.content ?? ""; } catch { /* spoken reply is best-effort */ }
+    }
+    vhook("done", `job:${jobId}`, reply);
     void qc.invalidateQueries({ queryKey: ["conversations"] });
   }, [qc, conv]);
 
@@ -137,6 +152,33 @@ export default function Chat() {
     setItems((cur) => cur.filter((it) => it.id !== item.id));
     if (d === "approve") await send(item.text, item.approval.id, false);
   };
+
+  // Voice mode: report pending approvals / finished runs / pre-run spend cards, and accept spoken messages.
+  const voiceSeen = useRef(new Map<string, string>());
+  useEffect(() => {
+    const seen = voiceSeen.current;
+    const live = new Set<string>();
+    for (const it of items) {
+      if (it.kind === "run") {
+        const r = it.run;
+        const key = r.done || isTerminal(r.status) ? "done" : JSON.stringify(r.pending);
+        if (seen.get(it.id) === key) continue;
+        seen.set(it.id, key);
+        if (key === "done") vhook("done", r.runId, r.error ? `Error: ${r.error}` : (r.final ?? r.text));
+        else vhook("pending", r.runId, r.pending, (d: "approve" | "deny") => api.runs.resolve(r.runId, d));
+      } else if (it.kind === "pre-approval") {
+        live.add(it.approval.id);
+        if (!seen.has(it.id)) { seen.set(it.id, "card"); vhook("card", it.approval, (d: "approve" | "deny") => decidePreRef.current(it, d)); }
+      }
+    }
+    for (const [k, v] of seen) if (v.startsWith("card:") && !live.has(v.slice(5))) { vhook("cardGone", v.slice(5)); seen.delete(k); }
+    for (const it of items) if (it.kind === "pre-approval") seen.set(it.id, "card:" + it.approval.id);
+  }, [items]);
+  const decidePreRef = useRef(decidePre);
+  decidePreRef.current = decidePre;
+  useEffect(() => {
+    (window as unknown as { TMIApp?: unknown }).TMIApp = { sendVoice: (m: string) => send(m), busy: () => busy, toast: () => undefined };
+  }, [send, busy]);
 
   const onSubmit = () => {
     const msg = text.trim();
@@ -184,6 +226,7 @@ export default function Chat() {
           <textarea id="composer" className="input max-h-48 min-h-[44px] flex-1 resize-y" rows={1} placeholder={t("chat.placeholder")} value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSubmit(); } }} />
+          <button type="button" id="voiceModeBtn" className="btn vm-toggle" aria-pressed="false" title="Hands-free voice mode (Ctrl+Space = push to talk)">🎙 Voice mode</button>
           <button type="submit" className="btn-primary" disabled={busy || !text.trim()}>{t("chat.send")}</button>
         </div>
       </form>

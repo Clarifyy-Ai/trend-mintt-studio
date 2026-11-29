@@ -179,6 +179,7 @@ def client(make):
 
 def test_transcribe_paid_needs_approval_then_runs(client):
     c, app, studio, fake = client()
+    c.post("/api/voice/privacy", json={"prefer_local": False})  # cloud path even if faster-whisper is installed
     r = c.post("/api/voice/transcribe", files={"file": ("speech.webm", b"\x1aE\xdf\xa3audio", "audio/webm")}).json()
     assert r["status"] == "approval_required" and r["approval"]["operation"] == "transcribe" and not fake.other
     approval = r["approval"]["id"]
@@ -219,6 +220,7 @@ def test_speak_free_sapi_without_key(client):
 
 def test_voice_approval_is_bound_to_exact_input(client):
     c, app, studio, fake = client()
+    c.post("/api/voice/privacy", json={"prefer_local": False})  # cloud path even if faster-whisper is installed
     first = c.post("/api/voice/speak", json={"text": "First reply"}).json()["approval"]
     c.post(f"/api/approvals/{first['id']}/approve")
     changed = c.post("/api/voice/speak", json={"text": "Second reply", "approval_id": first["id"]})

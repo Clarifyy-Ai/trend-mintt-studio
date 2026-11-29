@@ -249,12 +249,13 @@ def _gemini_transcribe(settings, gate, transport, path: Path, language, approval
 
 
 def _local_whisper(path: Path, language, model_name: str) -> dict:  # pragma: no cover - needs package
-    from faster_whisper import WhisperModel
+    from tmi.tools import voice_mode
 
-    model = WhisperModel(model_name, device="auto", compute_type="int8")
-    segments, info = model.transcribe(str(path), language=language)
-    text = " ".join(seg.text.strip() for seg in segments).strip()
-    return {"text": text, "language": info.language or language or detect_language(text)}
+    # Cached CPU int8 model under <data>/models/whisper; auto language limited to en/te.
+    try:
+        return voice_mode.transcribe_local(path, language, model_name)
+    except ValueError as exc:  # e.g. av.InvalidDataError: unreadable audio is a provider failure, not bad input
+        raise ProviderError(f"local transcription failed: {str(exc)[:200]}") from exc
 
 
 def transcribe(settings, gate, transport=None, *, audio_path: str, language: str | None = None,

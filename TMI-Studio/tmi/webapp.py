@@ -23,6 +23,40 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+_MIC_HOOKED: set = set()
+
+
+def allow_local_microphone(window, origin: str) -> bool:
+    """WebView2 (Windows): grant microphone only to the app's own 127.0.0.1 origin, so voice mode works
+    without a per-launch permission prompt (the port changes each launch). Other permissions and other
+    origins keep WebView2's default behaviour. Windows' own mic privacy setting still applies."""
+    if id(window) in _MIC_HOOKED:
+        return True
+    try:
+        import clr  # type: ignore  # noqa: F401
+        from System import Action  # type: ignore
+        from Microsoft.Web.WebView2.Core import (CoreWebView2PermissionKind,  # type: ignore
+                                                 CoreWebView2PermissionState)
+        form = window.native
+        control = form.webview
+
+        def on_permission(_sender, args):
+            try:
+                if args.PermissionKind == CoreWebView2PermissionKind.Microphone and str(args.Uri).startswith(origin):
+                    args.State = CoreWebView2PermissionState.Allow
+            except Exception:  # noqa: BLE001
+                pass
+
+        def hook():
+            control.CoreWebView2.PermissionRequested += on_permission
+
+        form.Invoke(Action(hook))
+        _MIC_HOOKED.add(id(window))
+        return True
+    except Exception:  # noqa: BLE001 - other platforms / renderers: the default prompt is shown
+        return False
+
+
 def start_server(port: int):
     import os
     import sys
@@ -80,8 +114,12 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             webview = None
     if webview is not None:
-        webview.create_window("Trend Mintt Studio", url, width=1360, height=880, min_size=(420, 560),
-                              background_color="#0b0f0d")
+        window = webview.create_window("Trend Mintt Studio", url, width=1360, height=880, min_size=(420, 560),
+                                       background_color="#0b0f0d")
+        try:
+            window.events.loaded += lambda: allow_local_microphone(window, url.split("?", 1)[0])
+        except Exception:  # noqa: BLE001
+            pass
         webview.start()
     else:
         print(f"Trend Mintt Studio running at {url.split('?', 1)[0]} (Ctrl+C to stop)")
