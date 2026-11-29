@@ -137,6 +137,8 @@ class Settings:
     ollama_allow_remote: bool = False
     ollama_fallback: bool = True  # use local Ollama when no cloud key or the cloud call fails
     connector_secrets: dict[str, str] = field(default_factory=dict)  # MCP_* values from .env (connectors)
+    vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES
+    vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES
 
     def key(self, name: str) -> str:
         if name in YOUTUBE_CREDENTIAL_NAMES and "youtube" in self.disabled_providers:
@@ -175,13 +177,31 @@ def load_settings(
     environ: dict[str, str] | None = None,
     use_process_env: bool = True,
     data_path: Path | None = None,
+    vault=None,
 ) -> Settings:
     root = (root or project_root()).resolve()
     file_values: dict[str, str] = {}
     env_path = env_file if env_file is not None else (settings_env_path(root) if use_process_env else root / ".env")
+    if vault is None:
+        from tmi.vault import default_vault
+
+        vault = default_vault(Path(env_path))
+    if _auto_import_enabled() and getattr(vault, "external", False):
+        try:
+            import_env_to_vault(Path(env_path), vault)
+        except OSError:
+            pass  # keep running on the .env values; the next start retries
     if env_path and Path(env_path).is_file():
         file_values = parse_env_text(Path(env_path).read_text(encoding="utf-8"))
     merged: dict[str, str] = dict(file_values)
+    if getattr(vault, "external", False):
+        for name in KEY_NAMES:
+            try:
+                stored = vault.get(name)
+            except OSError:
+                stored = None
+            if stored:
+                merged[name] = stored
     if use_process_env:
         for key, value in os.environ.items():
             if key.startswith("TMI_") or key.startswith("MCP_") or key in KEY_NAMES:
@@ -246,4 +266,84 @@ def load_settings(
         env_file=Path(env_path).resolve(),
         disabled_providers=disabled_providers,
         connector_secrets={k: v for k, v in merged.items() if k.startswith("MCP_") and v},
+        vault=vault,
     )
+
+
+def _auto_import_enabled() -> bool:
+    """Move .env secrets into the vault automatically only for the desktop/frozen app."""
+    import sys
+
+    if "pytest" in sys.modules:
+        return False
+    return bool(getattr(sys, "frozen", False)) or os.environ.get("TMI_DESKTOP", "").strip() in ("1", "true", "yes")
+
+
+def _strip_env_secrets(env_path: Path, names) -> None:
+    if not env_path.is_file():
+        return
+    values = parse_env_text(env_path.read_text(encoding="utf-8"))
+    if not any(name in values for name in names):
+        return
+    for name in names:
+        values.pop(name, None)
+    lines = [
+        "# Trend Mintt Studio local settings. API keys live in the OS credential vault.",
+        "# Created by configure or the Settings page.",
+    ]
+    lines += [f"{key}={value}" for key, value in values.items()]
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+
+
+def import_env_to_vault(env_path: Path, vault) -> list[str]:
+    """Move secret KEY_NAMES values from .env into the vault and drop them from the file.
+    Non-secret settings stay in .env. Returns the moved names (never values)."""
+    env_path = Path(env_path)
+    if not getattr(vault, "external", False) or not env_path.is_file():
+        return []
+    values = parse_env_text(env_path.read_text(encoding="utf-8"))
+    present = [name for name in KEY_NAMES if name in values]
+    moved = []
+    for name in present:
+        if values[name]:
+            vault.set(name, values[name])
+            moved.append(name)
+    _strip_env_secrets(env_path, present)
+    return moved
+
+
+def save_settings_values(env_path: Path, values: dict[str, str], vault=None) -> None:
+    """Write settings: secret KEY_NAMES go to the vault, everything else to .env."""
+    env_path = Path(env_path)
+    if vault is None:
+        from tmi.vault import default_vault
+
+        vault = default_vault(env_path)
+    if not getattr(vault, "external", False):
+        write_env_file(env_path, values)
+        return
+    for key, value in values.items():
+        if not key or "=" in key or "\n" in key or "\r" in key or "\n" in value or "\r" in value:
+            raise ValueError("Settings keys and values must each fit on one line")
+    secrets = {k: v for k, v in values.items() if k in KEY_NAMES}
+    plain = {k: v for k, v in values.items() if k not in KEY_NAMES}
+    for name, value in secrets.items():
+        if value:
+            vault.set(name, value)
+        else:
+            vault.delete(name)
+    if plain or not env_path.exists():
+        write_env_file(env_path, plain)
+    _strip_env_secrets(env_path, list(KEY_NAMES))
+
+
+def save_secret_value(settings: Settings, name: str, value: str) -> None:
+    """Store one setting for this Settings object; secrets go to its vault, not .env."""
+    path = Path(settings.env_file or settings_env_path(settings.project_root))
+    save_settings_values(path, {name: value}, settings.vault)
+    if name in KEY_NAMES:
+        settings.keys[name] = value

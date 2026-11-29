@@ -1,5 +1,6 @@
 """MCP connectors: stdio/http client, registry without secrets, Auto agent approval flow."""
 
+from web_auth import authorize
 import json
 import sys
 import time
@@ -119,7 +120,7 @@ def test_registry_persists_without_secrets(make, server_script):
     studio, *_ = make([])
     studio.settings.env_file = studio.settings.project_root / ".env"
     client = TestClient(create_app(studio))
-    client.get("/")
+    authorize(client)
     r = client.post("/api/connectors", json={"name": "github", "type": "stdio", "command": sys.executable,
                                              "args": [str(server_script)], "secrets": {"FAKE_TOKEN": TOKEN}})
     assert r.status_code == 200, r.text

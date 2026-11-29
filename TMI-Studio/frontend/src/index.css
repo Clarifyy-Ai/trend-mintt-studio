@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Telugu font bundled locally (SIL OFL 1.1, see assets/fonts/OFL-1.1.txt). */
+@font-face { font-family: "Noto Sans Telugu"; src: url("./assets/fonts/NotoSansTelugu-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; unicode-range: U+0C00-0C7F, U+200C-200D, U+25CC; }
+@font-face { font-family: "Noto Sans Telugu"; src: url("./assets/fonts/NotoSansTelugu-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; unicode-range: U+0C00-0C7F, U+200C-200D, U+25CC; }
+
+/* Trend Mintt tokens, ported from tmi/web/static/app.css. Muted colours nudged for WCAG AA contrast. */
+:root { --accent: #b6f36a; --accent-2: #5ff2c0; --accent-ink: #0b1a07; --danger: #ff8a80; }
+[data-theme="dark"] {
+  --bg: #0b0f0d; --bg-2: #111714; --panel: rgba(22,30,26,.72); --glass: rgba(255,255,255,.04);
+  --line: rgba(255,255,255,.12); --text: #e9f1ec; --muted: #9db0a6; --user: #1b2620; --code: #070a08;
+  --shadow: 0 10px 40px rgba(0,0,0,.45); --focus: #b6f36a;
+}
+[data-theme="light"] {
+  --bg: #f6f8f5; --bg-2: #ffffff; --panel: rgba(255,255,255,.85); --glass: rgba(0,0,0,.03);
+  --line: rgba(0,0,0,.14); --text: #141a16; --muted: #4f5c55; --user: #eaf5df; --code: #0f1411;
+  --shadow: 0 10px 30px rgba(0,0,0,.08); --danger: #b3261e; --focus: #2f6f0a;
+}
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font-size: 15px; }
+body { background-image: radial-gradient(1200px 600px at 80% -10%, rgba(182,243,106,.07), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(95,242,192,.06), transparent 60%); }
+:lang(te) { line-height: 1.7; }
+*:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+
+@layer components {
+  .btn { @apply inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-glass px-3 py-2 text-sm transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply btn border-0 font-semibold text-ink; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  .btn-danger { @apply btn; color: var(--danger); }
+  .btn-sm { @apply px-2 py-1 text-xs; }
+  .input { @apply w-full rounded-[10px] border border-line bg-glass px-2.5 py-2 text-sm outline-none focus:border-accent; }
+  .card { @apply rounded-tm border border-line bg-panel p-4 shadow-tm backdrop-blur; }
+  .muted { color: var(--muted); }
+  .badge { @apply inline-flex items-center rounded-full border border-line px-2 py-0.5 text-xs; }
+  .badge-mock { @apply badge; border-color: #f5c451; color: #f5c451; }
+  .status-pill { @apply badge capitalize; }
+  .h-screen-title { @apply mb-4 text-xl font-bold; }
+  .prose-tm { @apply max-w-none break-words leading-relaxed; }
+  .prose-tm p { @apply my-2; }
+  .prose-tm pre { @apply my-2 overflow-x-auto rounded-lg bg-code p-3 font-mono text-[13px] text-[#e9f1ec]; }
+  .prose-tm code { @apply font-mono text-[13px]; }
+  .prose-tm a { @apply underline; color: var(--accent-2); }
+  .prose-tm ul { @apply list-disc pl-5; }
+  .prose-tm ol { @apply list-decimal pl-5; }
+  .prose-tm table { @apply my-2 border-collapse text-sm; }
+  .prose-tm th, .prose-tm td { @apply border border-line px-2 py-1; }
+  .caret::after { content: "▍"; animation: blink 1s steps(2) infinite; }
+  .progress { @apply h-1.5 w-full overflow-hidden rounded-full bg-glass; }
+  .progress > div { @apply h-full; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  .table-tm { @apply w-full border-collapse text-sm; }
+  .table-tm th { @apply border-b border-line py-1.5 pr-3 text-left font-semibold; }
+  .table-tm td { @apply border-b border-line py-1.5 pr-3 align-top; }
+  .diff-add { color: #7ee787; } .diff-del { color: var(--danger); } .diff-hunk { color: var(--accent-2); }
+}
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

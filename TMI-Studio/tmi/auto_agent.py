@@ -580,14 +580,12 @@ def _t_request_api_key(studio, run, args):
 
 
 def save_secret(studio, key_name: str, value: str) -> None:
-    from tmi.config import KEY_NAMES, settings_env_path, write_env_file
+    from tmi.config import KEY_NAMES, save_secret_value
 
     value = (value or "").strip()
     if key_name not in KEY_NAMES or not value or len(value) > 4096:
         raise ValueError("Key value is empty or too long")
-    path = studio.settings.env_file or settings_env_path(studio.settings.project_root)
-    write_env_file(Path(path), {key_name: value})
-    studio.settings.keys[key_name] = value  # in place: keeps every other loaded setting unchanged
+    save_secret_value(studio.settings, key_name, value)  # vault, not .env; updates settings.keys in place
     if getattr(studio, "jobs", None) is not None:
         studio.jobs.secrets = studio.settings.secret_values()
 
@@ -884,8 +882,37 @@ def _preflight_block(studio, run, text: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- engine selection (v1 legacy loop, v2 AgentRuntime)
 def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
     """Create a run (history-capped, redacted transcript) and record the user's message."""
+    run = _start_run_v1(studio, agent, conv_id, text, chat_approval)
+    from tmi.agent import studio as v2
+    if v2.engine(studio) == "v2":
+        v2.adopt(studio, run)
+    return run
+
+
+def advance(studio, run_id: str) -> dict:
+    """Run the loop until a final answer or a pause. Safe to call from a job."""
+    bind(studio)
+    run = RUNS.get(run_id)
+    if run is not None and run.get("engine") == "v2":
+        from tmi.agent import studio as v2
+        return v2.advance(studio, run_id)
+    return _advance_v1(studio, run_id)
+
+
+def resolve(studio, run_id: str, decision: str, value: str | None = None) -> dict:
+    """Owner approves or denies the pending step. Returns the run view; caller then calls advance()."""
+    bind(studio)
+    run = RUNS.get(run_id)
+    if run is not None and run.get("engine") == "v2":
+        from tmi.agent import studio as v2
+        return v2.resolve(studio, run_id, decision, value)
+    return _resolve_v1(studio, run_id, decision, value)
+
+
+def _start_run_v1(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
     from tmi import providers as prov
 
     with studio.db.message_scope(conv_id):
@@ -1192,9 +1219,52 @@ def cancel(studio, run_id: str) -> dict:
     return view(run)
 
 
-def advance(studio, run_id: str) -> dict:
-    """Run the loop until a final answer or a pause. Safe to call from a job."""
-    bind(studio)
+def _preflight_gate(studio, run) -> bool:
+    """First advance only: answer a clearly blocked request without any model call. True when blocked."""
+    if run["turns"] != 0 or run.get("preflight_done"):
+        return False
+    run["preflight_done"] = True
+    _task(studio, run, "ANALYZING")
+    blocker = _preflight_block(studio, run, run.get("request_text") or "")
+    if not blocker:
+        return False
+    run["final"] = _clean(studio, blocker)
+    with studio.db.message_scope(run["conv_id"]):
+        studio.db.add_message(run["agent_id"], "assistant", run["final"], mock=False)
+    run["status"] = "done"
+    run["blocked"] = True
+    _task(studio, run, "BLOCKED", note="preflight", errors={"tool": "preflight", "error": run["final"]})
+    _task(studio, run, "DELIVERING")
+    _task(studio, run, "FAILED", final=run["final"])
+    _persist(run, studio)
+    return True
+
+
+def _settle_cancelled(studio, run) -> None:
+    run["final"] = _clean(studio, _partial(run))
+    with studio.db.message_scope(run["conv_id"]):
+        studio.db.add_message(run["agent_id"], "assistant", (run["final"] + "\n\n" if run["final"] else "")
+                              + "[Stopped by owner]", mock=False)
+    _consume_chat_approval(studio, run)
+    run["pending"] = None
+    run["status"] = "cancelled"
+    _task(studio, run, "CANCELLED", note="stopped by owner")
+    _persist(run, studio)
+
+
+def _settle_error(studio, run, exc) -> None:
+    run["status"] = "error"
+    run["error"] = _clean(studio, str(exc))
+    partial = getattr(exc, "partial", "") or ""
+    run["final"] = _clean(studio, partial) if partial else ""
+    stored = (run["final"] + "\n\n" if run["final"] else "") + "Chat failed: " + run["error"]
+    with studio.db.message_scope(run["conv_id"]):
+        studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
+    _task(studio, run, "FAILED", errors={"tool": "model", "error": run["error"][:300]})
+    _persist(run, studio)
+
+
+def _advance_v1(studio, run_id: str) -> dict:
     from tmi.streaming import RunCancelled
 
     run = RUNS.get(run_id)
@@ -1203,21 +1273,8 @@ def advance(studio, run_id: str) -> dict:
     with _LOCKS[run_id]:
         if run["status"] != "running":
             return view(run)
-        if run["turns"] == 0 and not run.get("preflight_done"):
-            run["preflight_done"] = True
-            _task(studio, run, "ANALYZING")
-            blocker = _preflight_block(studio, run, run.get("request_text") or "")
-            if blocker:  # answered without any model call (zero tokens)
-                run["final"] = _clean(studio, blocker)
-                with studio.db.message_scope(run["conv_id"]):
-                    studio.db.add_message(run["agent_id"], "assistant", run["final"], mock=False)
-                run["status"] = "done"
-                run["blocked"] = True
-                _task(studio, run, "BLOCKED", note="preflight", errors={"tool": "preflight", "error": run["final"]})
-                _task(studio, run, "DELIVERING")
-                _task(studio, run, "FAILED", final=run["final"])
-                _persist(run, studio)
-                return view(run)
+        if _preflight_gate(studio, run):  # answered without any model call (zero tokens)
+            return view(run)
         agent = studio.db.get_agent(run["agent_id"])
         tools = tools_for(agent, run, studio)
         max_turns = run.get("max_turns", MAX_MODEL_TURNS)
@@ -1262,32 +1319,14 @@ def advance(studio, run_id: str) -> dict:
                 run["queue"] = list(calls)
                 _persist(run, studio)
         except RunCancelled:
-            partial = _partial(run)
-            run["final"] = _clean(studio, partial)
-            with studio.db.message_scope(run["conv_id"]):
-                studio.db.add_message(run["agent_id"], "assistant", (run["final"] + "\n\n" if run["final"] else "")
-                                      + "[Stopped by owner]", mock=False)
-            _consume_chat_approval(studio, run)
-            run["status"] = "cancelled"
-            _task(studio, run, "CANCELLED", note="stopped by owner")
-            _persist(run, studio)
+            _settle_cancelled(studio, run)
             return view(run)
         except Exception as exc:  # noqa: BLE001
-            run["status"] = "error"
-            run["error"] = _clean(studio, str(exc))
-            partial = getattr(exc, "partial", "") or ""
-            run["final"] = _clean(studio, partial) if partial else ""
-            stored = (run["final"] + "\n\n" if run["final"] else "") + "Chat failed: " + run["error"]
-            with studio.db.message_scope(run["conv_id"]):
-                studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
-            _task(studio, run, "FAILED", errors={"tool": "model", "error": run["error"][:300]})
-            _persist(run, studio)
+            _settle_error(studio, run, exc)
             return view(run)
 
 
-def resolve(studio, run_id: str, decision: str, value: str | None = None) -> dict:
-    """Owner approves or denies the pending step. Returns the run view; caller then calls advance()."""
-    bind(studio)
+def _resolve_v1(studio, run_id: str, decision: str, value: str | None = None) -> dict:
     run = RUNS.get(run_id)
     if run is None:
         raise ValueError("Unknown or expired run")

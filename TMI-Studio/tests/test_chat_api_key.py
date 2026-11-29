@@ -1,4 +1,4 @@
-"""The agent asks for a missing key in chat; the value is saved to .env and never reaches the transcript."""
+"""The agent asks for a missing key in chat; the value is saved to the vault (not .env) and never reaches the transcript."""
 
 import json
 
@@ -10,7 +10,7 @@ from test_auto_agent import Fake, _call, _say, make  # noqa: F401  (fixture reus
 NEW = "tvly-brand-new-secret-998877"
 
 
-def test_key_card_saves_to_env_and_hides_value(make):  # noqa: F811
+def test_key_card_saves_to_vault_and_hides_value(make):  # noqa: F811
     studio, fake, agent, conv, chat = make([_call("request_api_key", {"key_name": "tavily", "reason": "web search"}),
                                             _say("Thanks, search is ready.")])
     run = auto_agent.start_run(studio, agent, conv, "set up search", chat)
@@ -23,7 +23,9 @@ def test_key_card_saves_to_env_and_hides_value(make):  # noqa: F811
     v = auto_agent.advance(studio, run["id"])
     assert v["status"] == "done"
     assert studio.settings.key_set("TAVILY_API_KEY")
-    assert NEW in studio.settings.env_file.read_text(encoding="utf-8")
+    assert studio.settings.vault.get("TAVILY_API_KEY") == NEW
+    env = studio.settings.env_file
+    assert not env.exists() or NEW not in env.read_text(encoding="utf-8")
     assert NEW not in json.dumps(v) and all(NEW not in b for b in fake.chat_bodies)
     assert "saved locally" in fake.last_tool_content()
 

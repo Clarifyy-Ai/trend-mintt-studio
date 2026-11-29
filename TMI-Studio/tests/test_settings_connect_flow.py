@@ -33,7 +33,9 @@ def test_connect_saves_entered_key_then_offers_account_models(tmp_path, monkeypa
                 break
             time.sleep(0.02)
         assert dialog is not None
-        assert parse_env_text((tmp_path / ".env").read_text(encoding="utf-8"))["OPENAI_API_KEY"] == "local-test-key"
+        assert "OPENAI_API_KEY" not in parse_env_text((tmp_path / ".env").read_text(encoding="utf-8"))
+        from tmi.vault import default_vault
+        assert default_vault(tmp_path / ".env").get("OPENAI_API_KEY") == "local-test-key"
         picker = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox))
         assert "gpt-test-two" in picker["values"]
         picker.set("gpt-test-two")

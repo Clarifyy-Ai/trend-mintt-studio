@@ -1,5 +1,6 @@
 """v0.6 integration: memory, Telugu replies, voice endpoints, vision attachments, scheduler, desktop."""
 
+from web_auth import authorize
 import json
 import threading
 import time
@@ -170,7 +171,7 @@ def client(make):
         app = create_app(studio)
         app.state.voice_transport = fake
         c = TestClient(app)
-        assert c.get("/").status_code == 200
+        assert authorize(c).status_code == 200
         return c, app, studio, fake
 
     return _client

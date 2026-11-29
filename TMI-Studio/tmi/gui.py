@@ -3226,7 +3226,9 @@ class App:
             existing = {}
         existing.update(updates)
         try:
-            write_env_file(path, existing)
+            from tmi.config import save_settings_values
+
+            save_settings_values(path, existing, self.studio.settings.vault)
         except (OSError, ValueError) as exc:
             self.settings_msg.set(f"Could not save settings: {exc}")
             return False

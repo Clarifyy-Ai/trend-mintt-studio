@@ -1,0 +1,31 @@
+/** Every routed screen. `live` = backed by an existing endpoint; `false` = shell over a §7.1 path. */
+export interface RouteDef { path: string; key: string; icon: string; live: boolean; bottom?: boolean }
+
+export const ROUTES: RouteDef[] = [
+  { path: "/", key: "chat", icon: "💬", live: true },
+  { path: "/approvals", key: "approvals", icon: "✋", live: true },
+  { path: "/jobs", key: "jobs", icon: "⏱", live: true },
+  { path: "/tasks", key: "tasks", icon: "☑", live: true, bottom: true },
+  { path: "/routines", key: "routines", icon: "🔁", live: true, bottom: true },
+  { path: "/library", key: "library", icon: "📚", live: true, bottom: true },
+  { path: "/pages", key: "pages", icon: "📄", live: true, bottom: true },
+  { path: "/memory", key: "memory", icon: "🧠", live: true, bottom: true },
+  { path: "/skills", key: "skills", icon: "🛠", live: true, bottom: true },
+  { path: "/connectors", key: "connectors", icon: "🔌", live: true, bottom: true },
+  { path: "/machines", key: "machines", icon: "🖥", live: true, bottom: true },
+  { path: "/box", key: "box", icon: "📦", live: true, bottom: true },
+  { path: "/usage", key: "usage", icon: "₹", live: true, bottom: true },
+  { path: "/settings", key: "settings", icon: "⚙", live: true, bottom: true },
+  { path: "/diagnostics", key: "diagnostics", icon: "🩺", live: true },
+  { path: "/updates", key: "updates", icon: "⬆", live: true },
+  { path: "/code", key: "code", icon: "⌨", live: true },
+  { path: "/documentary", key: "documentary", icon: "🎬", live: true },
+  { path: "/email", key: "email", icon: "✉", live: true },
+  { path: "/rooms", key: "rooms", icon: "👥", live: true },
+  { path: "/coding", key: "coding", icon: "🤖", live: true },
+  { path: "/notifications", key: "notifications", icon: "🔔", live: true },
+  { path: "/voice", key: "voice", icon: "🎙", live: true },
+  { path: "/shop", key: "commerce", icon: "🛒", live: true },
+  { path: "/account", key: "account", icon: "👤", live: true },
+  { path: "/onboarding", key: "onboarding", icon: "👋", live: false },
+];

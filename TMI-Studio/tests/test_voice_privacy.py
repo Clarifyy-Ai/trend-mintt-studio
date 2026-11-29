@@ -1,3 +1,4 @@
+from web_auth import authorize
 import json
 import os
 import time
@@ -32,7 +33,7 @@ def _client(tmp_path, live=True, local=False):
     if local:
         app.state.voice_options = {"local_runner": lambda p, lang, m: {"text": "local words", "language": "en"}}
     client = TestClient(app)
-    client.get("/")
+    authorize(client)
     return client, desk, fake
 
 

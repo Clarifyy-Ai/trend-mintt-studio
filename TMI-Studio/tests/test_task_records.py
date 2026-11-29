@@ -1,5 +1,6 @@
 """Unified task records: transitions, evidence-based final status, redaction, endpoints, auto mapping."""
 
+from web_auth import authorize
 import base64
 import json
 
@@ -99,7 +100,7 @@ def test_auto_run_maps_states_and_fake_image_fails_evidence(tmp_path):
         from fastapi.testclient import TestClient
         from tmi.web.server import create_app
         c = TestClient(create_app(studio))
-        assert c.get("/").status_code == 200  # local session cookie
+        assert authorize(c).status_code == 200  # local session cookie
         assert any(t["id"] == run["id"] for t in c.get("/api/tasks").json()["tasks"])
         assert c.get(f"/api/tasks/{run['id']}").json()["status"] == tr.FAILED
         assert c.get("/api/tasks/nope").status_code == 404

@@ -10,6 +10,7 @@ import importlib
 import hashlib
 import hmac
 import mimetypes
+import os
 import secrets
 import shutil
 import tempfile
@@ -18,13 +19,15 @@ from pathlib import Path
 from typing import Callable
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from tmi.config import KEY_NAMES, load_settings, parse_env_text, settings_env_path, write_env_file
+from tmi.config import KEY_NAMES, load_settings, parse_env_text, save_settings_values, settings_env_path, write_env_file
 from tmi.redact import mask, redact
+from tmi.web import v1 as _v1
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+DIST_DIR = Path(__file__).resolve().parent / "dist"
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}
 MEDIA_ROOTS = {"episodes", "video_projects", "chat_files", "input_center", "universal_outputs", "media"}
 SESSION_COOKIE = "tmi_local_session"
@@ -173,33 +176,87 @@ def create_app(studio=None) -> FastAPI:
     from tmi.web.routes_tasks import router as _tasks_router; app.include_router(_tasks_router)  # noqa: E702
     app.include_router(importlib.import_module("tmi.web.routes_timeline").router)
     app.include_router(importlib.import_module("tmi.web.routes_budget_voice").build_router(app, studio))
-    app.state.local_session = secrets.token_urlsafe(32)
+    # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
+    # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
+    app.state.local_session = os.environ.get("TMI_WEB_TOKEN") or secrets.token_urlsafe(32)
+    app.state.bootstrap_token = secrets.token_urlsafe(32)
+    app.state.bootstrap_used = False
+    app.state.allowed_port = None  # set by the launcher to pin the Host header to the exact port
+    bootstrap_lock = threading.Lock()
     composite_approval_lock = threading.Lock()
+
+    def _host_allowed(request: Request) -> bool:
+        host = request.headers.get("host", "").lower()
+        if host.startswith("["):
+            name, _, rest = host.partition("]")
+            name += "]"
+            port = rest[1:] if rest.startswith(":") else ""
+        else:
+            name, _, port = host.partition(":")
+        if name == "testserver" and not port and request.client and request.client.host == "testclient":
+            return True  # in-process Starlette TestClient only; real sockets always carry an IP
+        if name not in {"127.0.0.1", "localhost", "[::1]"}:
+            return False
+        want = app.state.allowed_port
+        return want is None or port == str(want)
+
+    def _authorized(request: Request) -> bool:
+        expected = app.state.local_session
+        supplied = request.cookies.get(SESSION_COOKIE, "")
+        if supplied and hmac.compare_digest(supplied, expected):
+            return True
+        auth = request.headers.get("authorization", "")
+        if auth[:7].lower() == "bearer ":
+            return hmac.compare_digest(auth[7:].strip(), expected)
+        return False
 
     @app.middleware("http")
     async def local_session_guard(request: Request, call_next):
-        """Keep a webpage on another origin from driving this local desktop API."""
-        host = request.headers.get("host", "").lower()
-        name = host.split(":", 1)[0]
-        test_client = name == "testserver" and request.client and request.client.host == "testclient"
-        if name not in {"127.0.0.1", "localhost"} and not test_client:
+        """Keep other origins and other local processes from driving this local desktop API."""
+        if not _host_allowed(request):
             return JSONResponse({"detail": "Local host required"}, status_code=403)
+        host = request.headers.get("host", "").lower()
         if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
             return JSONResponse({"detail": "Cross-site requests are blocked"}, status_code=403)
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/").lower() != f"http://{host}":
             return JSONResponse({"detail": "Origin mismatch"}, status_code=403)
         path = request.url.path
-        if path != "/" and path != "/api/health" and not path.startswith("/static/"):
-            supplied = request.cookies.get(SESSION_COOKIE, "")
-            if not supplied or not hmac.compare_digest(supplied, app.state.local_session):
-                return JSONResponse({"detail": "Open the TMI Studio window to start a local session"},
-                                    status_code=403)
-        response = await call_next(request)
-        if path == "/" and request.method == "GET":
+        boot = request.query_params.get("tmi_bootstrap")
+        if path == "/" and request.method == "GET" and boot is not None:
+            with bootstrap_lock:
+                ok = not app.state.bootstrap_used and hmac.compare_digest(boot, app.state.bootstrap_token)
+                if ok:
+                    app.state.bootstrap_used = True
+            if not ok:
+                return JSONResponse({"detail": "Bootstrap link already used or invalid"}, status_code=403)
+            response = RedirectResponse("/app/" if DIST_DIR.is_dir() else "/", status_code=303)
             response.set_cookie(SESSION_COOKIE, app.state.local_session,
                                 httponly=True, samesite="strict", path="/")
-        return response
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+        # /api/v1/hooks/{id}/{secret}: routine webhooks authenticate by their path secret instead.
+        public = (path in {"/", "/app", "/api/health", "/favicon.ico"}
+                  or path.startswith("/static/") or path.startswith("/app/")
+                  or path.startswith(_v1.WEBHOOK_PREFIX))
+        if not public and not _authorized(request):
+            return JSONResponse({"detail": "Open the TMI Studio window to start a local session"},
+                                status_code=401)
+        return await call_next(request)
+
+    def _ws_authorized(ws) -> bool:
+        """Same checks for the /ws events socket (HTTP middleware does not see websockets)."""
+        if not _host_allowed(ws):
+            return False
+        host = ws.headers.get("host", "").lower()
+        origin = ws.headers.get("origin")
+        if origin and origin.rstrip("/").lower() != f"http://{host}":
+            return False
+        return _authorized(ws)
+
+    from tmi.paths import data_dir as _data_dir
+    app.state.v1 = _v1.mount_v1(app, _authorized, _ws_authorized, _data_dir())
 
     def agent_or_active(agent_id: str | None) -> dict:
         if agent_id:
@@ -847,7 +904,7 @@ def create_app(studio=None) -> FastAPI:
         existing = parse_env_text(path.read_text(encoding="utf-8")) if path.is_file() else {}
         existing.update(updates)
         try:
-            write_env_file(path, existing)
+            save_settings_values(path, existing, studio.settings.vault)  # keys -> vault, rest -> .env
         except (OSError, ValueError) as exc:
             raise HTTPException(400, f"Could not save settings: {type(exc).__name__}")
         studio.settings = load_settings(studio.settings.project_root, env_file=path,
@@ -1393,5 +1450,8 @@ def create_app(studio=None) -> FastAPI:
 
     app.include_router(__import__("tmi.web.routes_diagnostics", fromlist=["router"]).router)
     app.include_router(__import__("tmi.web.routes_update", fromlist=["router"]).router)
+    # React UI (built from frontend/ into tmi/web/dist). The legacy UI stays at "/" (and "/?legacy=1").
+    if DIST_DIR.is_dir():
+        app.mount("/app", StaticFiles(directory=DIST_DIR, html=True), name="app")
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

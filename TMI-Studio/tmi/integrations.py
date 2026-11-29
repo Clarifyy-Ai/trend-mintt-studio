@@ -12,7 +12,7 @@ import json
 import secrets
 from dataclasses import dataclass
 
-from tmi.config import PROVIDER_KEY_NAMES, YOUTUBE_CREDENTIAL_NAMES, Settings, write_env_file
+from tmi.config import PROVIDER_KEY_NAMES, YOUTUBE_CREDENTIAL_NAMES, Settings, save_settings_values, write_env_file
 from tmi.provider_diagnostics import check_provider
 
 
@@ -204,8 +204,8 @@ def disconnect_integration(settings: Settings, db, provider_id: str) -> dict:
     names = YOUTUBE_CREDENTIAL_NAMES if provider_id == "youtube" else (key_name,)
     if any(os.environ.get(name) for name in names):
         raise ValueError("Credential is set in the process environment; remove it there first")
-    write_env_file(settings.env_file, {**{name: "" for name in names},
-                                       f"TMI_PROVIDER_{provider_id.upper()}_ENABLED": "0"})
+    save_settings_values(settings.env_file, {**{name: "" for name in names},
+                                             f"TMI_PROVIDER_{provider_id.upper()}_ENABLED": "0"}, settings.vault)
     for name in names:
         settings.keys[name] = ""
     settings.disabled_providers.add(provider_id)

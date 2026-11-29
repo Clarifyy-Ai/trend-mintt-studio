@@ -74,7 +74,7 @@ def test_disconnect_clears_local_secret_and_unsupported_providers_are_honest(tmp
         result = disconnect_integration(settings, db, "gemini")
         assert result["status"] == "disabled"
         assert settings.key("GEMINI_API_KEY") == ""
-        assert parse_env_text(settings.env_file.read_text())["GEMINI_API_KEY"] == ""
+        assert "GEMINI_API_KEY" not in parse_env_text(settings.env_file.read_text()) and not settings.vault.get("GEMINI_API_KEY")
         catalog = {row["provider_id"]: row for row in list_integrations(settings, db)}
         assert catalog["anthropic"]["status"] == "unavailable"
         assert catalog["tavily"]["status"] == "not_configured"

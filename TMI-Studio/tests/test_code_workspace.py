@@ -1,5 +1,6 @@
 """Code workspace view: tree/read/save, pending AI edits, and the coding agent loop."""
 
+from web_auth import authorize
 import json
 
 import pytest
@@ -267,7 +268,7 @@ def test_endpoints_roundtrip(make, proj):
 
     studio, *_ = make([])
     client = TestClient(create_app(studio))
-    client.get("/")
+    authorize(client)
     r = client.post("/api/code/open", json={"root": str(proj)})
     assert r.status_code == 200 and r.json()["root"] == str(proj.resolve())
     names = [e["name"] for e in client.get("/api/code/tree").json()["entries"]]

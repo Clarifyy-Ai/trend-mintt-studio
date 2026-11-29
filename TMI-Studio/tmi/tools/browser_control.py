@@ -70,6 +70,17 @@ def _clip(text: Any, limit: int = MAX_FIELD_CHARS) -> str:
 
 
 # ---- URL safety ------------------------------------------------------------------
+def check_profile_location(profile_dir: Path) -> None:
+    """Refuse a persistent profile (cookies, saved logins) inside a cloud-synced folder."""
+    from tmi.paths import is_synced_path, user_data_dir
+    if is_synced_path(profile_dir):
+        raise BrowserError(
+            f"Refusing to open the TM Browser profile at {profile_dir}: it is inside a cloud-synced "
+            "folder (OneDrive/Dropbox/Google Drive/iCloud), which would upload your cookies and saved "
+            f"logins. Fix: unset TMI_DATA_DIR (default is {user_data_dir()}) or point TMI_DATA_DIR at a "
+            "local, non-synced folder, then run 'tmi data migrate' to copy existing data.")
+
+
 def check_url(url: str, *, allow_loopback: bool = False) -> str:
     """Return a normalised http(s) URL or raise BrowserError for blocked schemes."""
     raw = (url or "").strip()
@@ -354,6 +365,7 @@ class BrowserSession:
                 return self._page
             except Exception:
                 self._ctx = None
+        check_profile_location(self.profile_dir)
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:

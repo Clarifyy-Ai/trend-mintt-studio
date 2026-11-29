@@ -13,11 +13,67 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+APP_DIR_NAME = "TrendMinttStudio"
+
+_SYNC_SEGMENTS = ("onedrive", "dropbox", "google drive", "googledrive", "my drive",
+                  "icloud drive", "iclouddrive", "mobile documents", "com~apple~clouddocs", "box sync")
+
+
+def user_data_dir(environ: dict | None = None, platform: str | None = None) -> Path:
+    """OS per-user data dir for runtime data (never inside a synced source checkout)."""
+    env = os.environ if environ is None else environ
+    plat = platform or sys.platform
+    home = Path(env.get("USERPROFILE") or env.get("HOME") or Path.home())
+    if plat.startswith("win"):
+        base = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    elif plat == "darwin":
+        base = home / "Library" / "Application Support"
+    else:
+        base = Path(env.get("XDG_DATA_HOME") or home / ".local" / "share")
+    return base / APP_DIR_NAME / "data"
+
+
+def legacy_data_dir() -> Path:
+    """Where older builds kept data: ./data inside the source folder."""
+    return project_root() / "data"
+
+
 def data_dir(root: Path | None = None) -> Path:
+    """Runtime data dir. TMI_DATA_DIR wins; an explicit non-project root keeps root/data
+    (tests, portable installs); otherwise the OS user data dir."""
     override = os.environ.get("TMI_DATA_DIR")
     if override:
         return Path(override).expanduser().resolve()
-    return (root or project_root()) / "data"
+    if root is not None:
+        try:
+            same = Path(root).resolve() == project_root().resolve()
+        except OSError:
+            same = False
+        if not same:
+            return Path(root) / "data"
+    return user_data_dir()
+
+
+def is_synced_path(path: Path | str, environ: dict | None = None) -> bool:
+    """True if path lies in a cloud-synced folder (OneDrive, Dropbox, Google Drive, iCloud)."""
+    env = os.environ if environ is None else environ
+    try:
+        p = Path(path).expanduser().resolve()
+    except OSError:
+        p = Path(path).expanduser().absolute()
+    text = str(p).replace("\\", "/").lower()
+    for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        root = env.get(var)
+        if root:
+            r = str(Path(root)).replace("\\", "/").lower().rstrip("/")
+            if r and (text == r or text.startswith(r + "/")):
+                return True
+    for part in (seg.lower() for seg in p.parts):
+        if part.startswith("onedrive") or part.startswith("dropbox"):
+            return True
+        if part in _SYNC_SEGMENTS:
+            return True
+    return False
 
 
 def episode_dir(root_data: Path, episode_id: str) -> Path:

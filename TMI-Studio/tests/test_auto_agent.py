@@ -1,5 +1,6 @@
 """Auto chat agent: the model picks tools; paid steps, terminal and patches stay owner-gated."""
 
+from web_auth import authorize
 import base64
 import json
 
@@ -189,7 +190,7 @@ def test_web_endpoints_gate_then_run(make):
 
     studio, fake, agent, conv, _ = make([_call("generate_image", {"prompt": "x"}), _say("ok")])
     with TestClient(create_app(studio)) as c:
-        assert c.get("/").status_code == 200  # establish the app's local session cookie
+        assert authorize(c).status_code == 200  # establish the app's local session cookie
         r = c.post(f"/api/conversations/{conv}/auto", json={"text": "make an image"}).json()
         assert r["status"] == "approval_required"
         assert c.post(f"/api/approvals/{r['approval']['id']}/approve").status_code == 200

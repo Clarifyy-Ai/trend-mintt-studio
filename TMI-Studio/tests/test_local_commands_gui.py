@@ -1,15 +1,42 @@
 """The desktop diagnostics page runs a real command off the Tk event loop."""
 
 import time
+import tkinter as tk
+
+import pytest
 
 from tmi.gui import App
 from tmi.studio import Studio
 
 
+def _tk_unavailable_reason():
+    """Return a reason string if Tk/ttk cannot initialize here, else None."""
+    try:
+        from tkinter import ttk
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            ttk.Style(root).theme_names()
+            ttk.Frame(root)
+        finally:
+            root.destroy()
+    except Exception as exc:  # TclError (e.g. missing xpTheme.tcl), no display, etc.
+        return f"Tk/ttk cannot initialize in this interpreter: {type(exc).__name__}: {exc}"
+    return None
+
+
 def test_diagnostics_page_runs_and_displays_verified_local_result(tmp_path, monkeypatch):
+    reason = _tk_unavailable_reason()
+    if reason:
+        pytest.skip(reason)
     monkeypatch.setattr("tmi.gui.project_root", lambda: tmp_path)
     studio = Studio.open(project=tmp_path, data_path=tmp_path / "data", use_process_env=False)
-    app = App(studio)
+    try:
+        app = App(studio)
+    except tk.TclError as exc:
+        studio.close()
+        pytest.skip(f"Tk/ttk failed while building the app window: {exc}")
     try:
         app.show("diagnostics")
         assert "python_version" in app.diagnostic_catalog

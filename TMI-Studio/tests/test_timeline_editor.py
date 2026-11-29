@@ -1,5 +1,6 @@
 """Timeline editor: model ops, undo/redo, path safety, music license, render, endpoints."""
 
+from web_auth import authorize
 import json
 import shutil
 import subprocess
@@ -206,7 +207,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("TMI_ENV_FILE", raising=False)
     studio = Studio.open(project=tmp_path, data_path=data, use_process_env=False, start_workers=True)
     with TestClient(server.create_app(studio)) as c:
-        c.get("/")
+        authorize(c)
         c.data = data
         yield c
     studio.close()

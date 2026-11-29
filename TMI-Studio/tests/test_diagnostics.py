@@ -1,5 +1,6 @@
 """Connection diagnostics: runtimes, secrets never exposed, MCP test, API shape."""
 
+from web_auth import authorize
 import subprocess
 from types import SimpleNamespace
 
@@ -51,7 +52,7 @@ def client(tmp_path, monkeypatch):
     app = server.create_app(studio)
     app.state.diagnostics_runtimes = {"node": {"available": True, "version": "v20", "detail": ""}}
     with TestClient(app) as c:
-        c.get("/")
+        authorize(c)
         c.studio = studio
         yield c
     studio.close()

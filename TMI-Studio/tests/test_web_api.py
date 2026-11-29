@@ -1,5 +1,6 @@
 """Web API smoke tests: temp data dir, mock mode, no network."""
 
+from web_auth import authorize
 import base64
 import json
 
@@ -19,7 +20,7 @@ def client(tmp_path, monkeypatch):
     studio = Studio.open(project=tmp_path, data_path=data, use_process_env=False, start_workers=True)
     app = server.create_app(studio)
     with TestClient(app) as c:
-        c.get("/")  # Establish the local desktop session cookie.
+        authorize(c)  # Establish the local desktop session cookie.
         c.studio = studio
         yield c
     studio.close()
@@ -33,14 +34,22 @@ def test_index_and_health(client):
 
 
 def test_local_session_rejects_untrusted_requests(client):
+    token = client.app.state.local_session
+    good = {"Authorization": f"Bearer {token}"}
     with TestClient(client.app) as fresh:
-        assert fresh.get("/api/settings").status_code == 403
-        assert fresh.post("/api/settings", json={"settings": {}}).status_code == 403
-        assert fresh.get("/", headers={"Host": "evil.example"}).status_code == 403
+        # Missing or invalid token -> 401.
+        assert fresh.get("/api/settings").status_code == 401
+        assert fresh.post("/api/settings", json={"settings": {}}).status_code == 401
+        assert fresh.get("/api/settings", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        # An anonymous shell page never leaks the token or grants a session.
         assert fresh.get("/").status_code == 200
-        assert fresh.get("/api/settings", headers={"Origin": "https://evil.example"}).status_code == 403
-        assert fresh.get("/api/settings", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
-        assert fresh.get("/api/settings").status_code == 200
+        assert fresh.get("/api/settings").status_code == 401
+        # Untrusted host / origin / cross-site -> 403, even with a valid token.
+        assert fresh.get("/", headers={"Host": "evil.example"}).status_code == 403
+        assert fresh.get("/api/settings", headers={"Host": "evil.example", **good}).status_code == 403
+        assert fresh.get("/api/settings", headers={"Origin": "https://evil.example", **good}).status_code == 403
+        assert fresh.get("/api/settings", headers={"Sec-Fetch-Site": "cross-site", **good}).status_code == 403
+        assert fresh.get("/api/settings", headers=good).status_code == 200
 
 
 def test_conversation_crud(client):
@@ -85,7 +94,7 @@ def test_settings_never_return_key_values(client, tmp_path):
     assert secret not in r.text
     s = client.get("/api/settings")
     assert secret not in s.text and s.json()["keys"]["OPENAI_API_KEY"]["set"]
-    assert secret in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert secret not in (tmp_path / ".env").read_text(encoding="utf-8")  # key lives in the vault
     assert secret not in client.get("/api/providers").text
     assert client.post("/api/settings", json={"keys": {"BOGUS": "x"}}).status_code == 400
 
@@ -233,7 +242,7 @@ def test_browser_mode_task_queues_job_in_live_mode(tmp_path, monkeypatch):
     app = server.create_app(studio)
     try:
         with TestClient(app) as c:
-            c.get("/")
+            authorize(c)
             r = c.post("/api/modes/browser", json={"prompt": "search youtube for telugu documentaries and list the top 5"})
             body = r.json()
             assert body["status"] == "approval_required" and calls == []
@@ -289,7 +298,7 @@ def test_modes_select_connected_providers_without_spending(tmp_path):
                                   "TMI_OLLAMA_FALLBACK": "0"}, transport=unexpected)
     try:
         with TestClient(server.create_app(studio)) as c:
-            c.get("/")
+            authorize(c)
             assert web_research._wr().transport is unexpected
             assert web_research._wr().search_provider == "serper"
             assert web_research._wr().llm_provider == "gemini"

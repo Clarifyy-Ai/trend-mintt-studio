@@ -1,5 +1,6 @@
 """Token streaming: provider parsers, gate metering, fallback, redaction, SSE endpoint."""
 
+from web_auth import authorize
 import json
 
 import pytest
@@ -245,7 +246,7 @@ def test_sse_endpoint_event_sequence(studio_for):
     run = auto_agent.start_run(studio, agent, conv, "what can you do", _grant(studio, agent["provider"]))
     auto_agent.advance(studio, run["id"])
     with TestClient(create_app(studio)) as c:
-        c.get("/")
+        authorize(c)
         with c.stream("GET", f"/api/auto/runs/{run['id']}/stream") as resp:
             assert resp.headers["content-type"].startswith("text/event-stream")
             body = "".join(resp.iter_text())

@@ -1,3 +1,4 @@
+from web_auth import authorize
 import pytest
 
 from tmi import budgets
@@ -113,7 +114,7 @@ def test_budget_endpoints(tmp_path):
 
     desk = _desk(tmp_path, TMI_PROVIDER_MODE="mock")
     c = TestClient(create_app(desk))
-    c.get("/")
+    authorize(c)
     r = c.post("/api/budgets", json={"provider": {"openai": 2}, "episode": {"ep1": 3}}).json()
     assert r["limits"]["provider"] == {"openai": 2.0} and r["spend"]["provider"]["openai"]["remaining_usd"] == 2.0
     assert c.get("/api/budgets").json()["spend"]["episode"]["ep1"]["limit_usd"] == 3.0

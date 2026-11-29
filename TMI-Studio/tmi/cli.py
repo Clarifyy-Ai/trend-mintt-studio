@@ -11,7 +11,7 @@ from pathlib import Path
 
 from tmi import __version__
 from tmi.catalog import PROVIDERS, VERIFIED_ON
-from tmi.config import KEY_NAMES, load_settings, write_env_file
+from tmi.config import KEY_NAMES, load_settings, save_settings_values, write_env_file
 from tmi.errors import NotFound
 from tmi.paths import font_regular, project_root
 from tmi.pipeline import add_owner_source, create_episode, episode_paths, import_file, load_episode, run_episode, start_live_research
@@ -31,6 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     web.add_argument("--port", type=int, default=0)
     sub.add_parser("doctor", help="Check Python, FFmpeg, and the Telugu font")
     sub.add_parser("providers", help="Show verified endpoints and model ids")
+    data_cmd = sub.add_parser("data", help="Runtime data folder tools")
+    data_sub = data_cmd.add_subparsers(dest="data_cmd", required=True)
+    data_migrate = data_sub.add_parser("migrate", help="Copy legacy ./data to the per-user data dir (never deletes)")
+    data_migrate.add_argument("--yes", action="store_true", help="Actually copy; without it only shows the plan")
     sub.add_parser("list", help="List local episodes")
     project = sub.add_parser("project", help="Manage local episode projects without deleting originals")
     project_sub = project.add_subparsers(dest="project_cmd", required=True)
@@ -204,6 +208,19 @@ def _dispatch(args) -> int:
         return doctor()
     if args.command == "providers":
         return show_providers()
+    if args.command == "data":
+        from tmi.data_migration import MigrationError, migrate
+        from tmi.paths import data_dir, legacy_data_dir
+        try:
+            result = migrate(legacy_data_dir(), data_dir(), approved=args.yes)
+        except MigrationError as exc:
+            print(f"Migration refused: {exc}")
+            return 1
+        print(f"{result['source']} -> {result['destination']}: {result['file_count']} files, "
+              f"{result['total_bytes']} bytes; status={result['status']}, copied={result['copied']}")
+        if not args.yes:
+            print("Nothing copied. Re-run with --yes to copy. The old folder is never deleted.")
+        return 0
     if args.command == "configure":
         return configure(args)
     studio = Studio.open(start_workers=False)
@@ -422,7 +439,7 @@ def configure(args) -> int:
     else:
         existing = {"TMI_PROVIDER_MODE": "mock", "TMI_BUDGET_INR": "5000", "TMI_INR_PER_USD": "84", "TMI_ALLOW_LIVE_RUN": "0"}
     existing.update(updates)
-    write_env_file(path, existing)
+    save_settings_values(path, existing)  # API keys go to the OS vault
     print(f"Saved {path.name} with mode 600 where the system allows it.")
     for key, value in updates.items():
         shown = mask(value) if key in KEY_NAMES else value

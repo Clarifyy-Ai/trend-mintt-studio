@@ -37,7 +37,9 @@ def start_server(port: int):
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-    config = uvicorn.Config(create_app(), host=HOST, port=port, log_level="warning", access_log=False)
+    app = create_app()
+    app.state.allowed_port = port  # DNS-rebinding guard: Host must name this exact port
+    config = uvicorn.Config(app, host=HOST, port=port, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -48,7 +50,9 @@ def start_server(port: int):
             break
         except Exception:
             time.sleep(0.1)
-    return server, thread, url
+    # One-time link: the server swaps it for an HttpOnly SameSite=Strict cookie, then redirects to "/".
+    launch_url = f"{url}?tmi_bootstrap={app.state.bootstrap_token}"
+    return server, thread, launch_url
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     server, thread, url = start_server(args.port or free_port())
     webview = None
     if args.headless:
+        # Install verification / tools: open this link once, or use `Authorization: Bearer $TMI_WEB_TOKEN`.
+        print(f"TMI_WEB_BOOTSTRAP_URL={url}", flush=True)
         try:
             while thread.is_alive():
                 time.sleep(0.5)
@@ -78,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
                               background_color="#0b0f0d")
         webview.start()
     else:
-        print(f"Trend Mintt Studio running at {url} (Ctrl+C to stop)")
+        print(f"Trend Mintt Studio running at {url.split('?', 1)[0]} (Ctrl+C to stop)")
         webbrowser.open(url)
         try:
             while thread.is_alive():

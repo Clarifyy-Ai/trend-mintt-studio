@@ -30,3 +30,17 @@ releases/
 dist-web-complete/
 dist-web/
 build-web/
+
+# Logs and scratch
+*.log
+assemble.log
+installer.log
+build-web.log
+.pytest-*/
+.smoke-*/
+tmp*/
+build-*/
+dist-*/
+*.whl
+node_modules/
+frontend/dist/

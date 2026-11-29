@@ -1,3 +1,4 @@
+from web_auth import authorize
 import json
 import os
 import sys
@@ -22,7 +23,7 @@ def client(tmp_path, monkeypatch):
     studio = Studio.open(project=tmp_path, data_path=data, use_process_env=False, start_workers=True)
     app = server.create_app(studio)
     with TestClient(app) as c:
-        c.get("/")
+        authorize(c)
         ws = tmp_path / "ws"
         ws.mkdir()
         assert c.post("/api/code/open", json={"root": str(ws)}).status_code == 200
