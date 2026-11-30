@@ -13,7 +13,7 @@ export function Memory() {
   const m = useQuery({ queryKey: ["memory", q], queryFn: () => api.memory.list(q) });
   const refresh = () => qc.invalidateQueries({ queryKey: ["memory"] });
   const add = useMutation({ mutationFn: (text: string) => api.memory.add(text), onSuccess: refresh });
-  const upd = useMutation({ mutationFn: ({ id, pinned }: { id: number; pinned: boolean }) => api.memory.update(id, { pinned }), onSuccess: refresh });
+  const upd = useMutation({ mutationFn: ({ id, pinned }: { id: string | number; pinned: boolean }) => api.memory.update(id, { pinned }), onSuccess: refresh });
   const del = useMutation({ mutationFn: api.memory.remove, onSuccess: refresh });
   const toggle = useMutation({ mutationFn: api.memory.setEnabled, onSuccess: refresh });
   return (
