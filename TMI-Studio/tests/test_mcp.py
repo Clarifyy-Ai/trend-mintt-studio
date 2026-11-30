@@ -61,6 +61,7 @@ def _add_github(studio, script, policies=None):
     rec = mcp_client.normalize({"name": "github", "type": "stdio", "command": sys.executable,
                                 "args": [str(script)], "env": {"FAKE_TOKEN": "MCP_GITHUB_FAKE_TOKEN"}})
     rec["policies"] = policies or {}
+    mcp_client.approve_command(rec, mcp_client.command_line(rec))  # S4: owner approved this command line
     mcp_client.save(studio.settings, [rec])
     mcp_client.refresh_tools(studio.settings, "github")
 
@@ -126,8 +127,16 @@ def test_registry_persists_without_secrets(make, server_script):
     assert r.status_code == 200, r.text
     raw = (studio.settings.data_dir / "connectors.json").read_text(encoding="utf-8")
     assert TOKEN not in raw and "MCP_GITHUB_FAKE_TOKEN" in raw
-    assert TOKEN in (studio.settings.project_root / ".env").read_text(encoding="utf-8")
+    env_file = studio.settings.project_root / ".env"
+    assert not env_file.exists() or TOKEN not in env_file.read_text(encoding="utf-8")  # S2: vault, not .env
+    assert studio.settings.vault.get("MCP_GITHUB_FAKE_TOKEN") == TOKEN
     assert TOKEN not in r.text and r.json()["connectors"][0]["env"][0]["set"] is True
+    shown = r.json()["connectors"][0]["command_line"]
+    assert r.json()["connectors"][0]["command_approved"] is False
+    t = client.post("/api/connectors/github/test").json()
+    assert not t["ok"] and "approve" in t["error"]  # S4: never spawned before the owner approves
+    assert client.post("/api/connectors/github/approve-command", json={"command_line": shown + " x"}).status_code == 400
+    assert client.post("/api/connectors/github/approve-command", json={"command_line": shown}).status_code == 200
     t = client.post("/api/connectors/github/test").json()
     assert t["ok"] and {x["name"] for x in t["tools"]} == {"search_issues", "delete_repo"} and TOKEN not in json.dumps(t)
     client.patch("/api/connectors/github", json={"policies": {"delete_repo": "off"}})
@@ -181,6 +190,20 @@ def test_auto_policy_runs_without_pause(make, server_script):
     run = auto_agent.start_run(studio, agent, conv, "search", chat)
     v = auto_agent.advance(studio, run["id"])
     assert v["status"] == "done" and "found 2 issues for y" in fake.last_tool_content()
+
+
+def test_auto_policy_still_passes_safety_policy(make, server_script):
+    """S4: 'auto' on a destructive tool (policy says ask) still pauses; default 'auto' needs read-only."""
+    studio, fake, agent, conv, chat = make([_call("mcp__github__delete_repo", {"repo": "x"}), _say("ok")])
+    _add_github(studio, server_script, {"delete_repo": "auto"})
+    run = auto_agent.start_run(studio, agent, conv, "delete repo x", chat)
+    v = auto_agent.advance(studio, run["id"])
+    assert v["status"] == "awaiting_approval" and v["pending"]["mcp_tool"] == "delete_repo"
+    rec = mcp_client.get(studio.settings, "github")
+    rec["policies"], rec["default_policy"] = {}, "auto"
+    assert not mcp_client.auto_allowed(rec, "search_issues")  # not annotated read-only
+    rec["tools"][0]["read_only"] = True
+    assert mcp_client.auto_allowed(rec, rec["tools"][0]["name"])
 
 
 def test_capabilities_suggest_and_detect_connector(make, server_script):

@@ -681,7 +681,7 @@
       $("#drawerBody").querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => openSettings(b.dataset.tab)));
     } catch (e) { $("#drawerBody").innerHTML = tabs + `<p class="muted">${esc(e.message)}</p>`; }
   }
-  // MCP connectors: secrets go to .env as MCP_* keys; only key names and "set" flags come back.
+  // MCP connectors: secrets go to the OS vault as MCP_* keys; only key names and "set" flags come back.
   async function renderConnectors(tabs, tested) {
     const d = await api("/api/connectors");
     const pol = (cur) => d.policies.map((p) => `<option value="${p}" ${p === cur ? "selected" : ""}>${p}</option>`).join("");
@@ -692,7 +692,7 @@
         <select class="select" data-pol="${esc(c.name)}" data-tool="${esc(t.name)}">${pol((c.policies || {})[t.name] || c.default_policy || "ask")}</select></div>`).join("");
       return `<div class="card"><div class="row"><div class="grow"><b>${esc(c.name)}</b> <span class="muted">${esc(c.type)} · ${esc(c.type === "stdio" ? [c.command, ...(c.args || [])].join(" ") : c.url)}</span><div class="muted">${secrets}</div></div>
         <label><input type="checkbox" data-en="${esc(c.name)}" ${c.enabled ? "checked" : ""}> enabled</label>
-        <button class="btn small" data-test="${esc(c.name)}">Test</button><button class="btn small" data-rm="${esc(c.name)}">Remove</button></div>
+        ${c.type === "stdio" && !c.command_approved ? `<button class="btn small primary" data-approve="${esc(c.name)}" data-cmd="${esc(c.command_line || "")}">Approve command</button>` : ""}<button class="btn small" data-test="${esc(c.name)}">Test</button><button class="btn small" data-rm="${esc(c.name)}">Remove</button></div>
         ${tested && tested.name === c.name ? `<div class="muted" style="margin-top:6px">${esc(tested.msg)}</div>` : ""}
         ${tools ? `<div style="margin-top:6px">${tools}</div>` : `<div class="muted" style="margin-top:6px">Press Test to list tools.</div>`}</div>`;
     };
@@ -703,9 +703,9 @@
         <div class="field"><label>Type</label><select name="type" class="select"><option value="stdio">stdio (local command)</option><option value="http">http (remote URL)</option></select></div>
         <div class="field" data-k="stdio"><label>Command</label><input name="command" placeholder="npx"></div>
         <div class="field" data-k="stdio"><label>Arguments (space separated, or one per line)</label><textarea name="args" rows="2" placeholder="-y @modelcontextprotocol/server-filesystem C:\\Users\\me\\Documents"></textarea></div>
-        <div class="field" data-k="stdio"><label>Secret env vars (one per line: NAME=value; stored in .env)</label><textarea name="secrets" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=..."></textarea></div>
+        <div class="field" data-k="stdio"><label>Secret env vars (one per line: NAME=value; stored in the Windows vault)</label><textarea name="secrets" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=..."></textarea></div>
         <div class="field" data-k="http" hidden><label>URL</label><input name="url" placeholder="https://api.githubcopilot.com/mcp/"></div>
-        <div class="field" data-k="http" hidden><label>Bearer token (stored in .env)</label><input type="password" name="token" autocomplete="off"></div>
+        <div class="field" data-k="http" hidden><label>Bearer token (stored in the Windows vault)</label><input type="password" name="token" autocomplete="off"></div>
         <button class="btn primary" type="submit">Add</button></form>
         <div class="muted" style="margin-top:6px">${d.suggestions.map((s) => `<div><b>${esc(s.label)}:</b> ${esc(s.server)}</div>`).join("")}</div></div>`;
     const f = $("#connForm");
@@ -716,7 +716,15 @@
       e.preventDefault();
       const secrets = {}; f.secrets.value.split("\n").forEach((l) => { const i = l.indexOf("="); if (i > 0) secrets[l.slice(0, i).trim()] = l.slice(i + 1).trim(); });
       const body = { name: f.elements["name"].value.trim(), type: f.elements["type"].value, command: f.command.value.trim(), args: f.args.value, url: f.url.value.trim(), token: f.token.value, secrets, enabled: true };
-      try { await api("/api/connectors", { method: "POST", body }); toast("Connector added"); reload(); } catch (err) { toast(err.message, true); }
+      try {
+        const r = await api("/api/connectors", { method: "POST", body });
+        const added = (r.connectors || []).find((c) => c.name === body.name);
+        // S4: a local command only ever runs after the owner approves its exact command line.
+        if (added && added.type === "stdio" && !added.command_approved && confirm(`Allow TMI Studio to run this exact command for connector "${added.name}"?\n\n${added.command_line}`)) {
+          await api(`/api/connectors/${encodeURIComponent(added.name)}/approve-command`, { method: "POST", body: { command_line: added.command_line } });
+        }
+        toast("Connector added"); reload();
+      } catch (err) { toast(err.message, true); }
     };
     const body = $("#drawerBody");
     body.querySelectorAll("[data-en]").forEach((el) => (el.onchange = async () => { try { await api(`/api/connectors/${encodeURIComponent(el.dataset.en)}`, { method: "PATCH", body: { enabled: el.checked } }); } catch (err) { toast(err.message, true); } }));
@@ -725,6 +733,10 @@
       el.disabled = true; el.textContent = "Testing...";
       try { const r = await api(`/api/connectors/${encodeURIComponent(el.dataset.test)}/test`, { method: "POST" }); reload({ name: el.dataset.test, msg: r.ok ? `Connected: ${r.tools.length} tool(s).` : `Failed: ${r.error}` }); }
       catch (err) { toast(err.message, true); el.disabled = false; el.textContent = "Test"; }
+    }));
+    body.querySelectorAll("[data-approve]").forEach((el) => (el.onclick = async () => {
+      if (!confirm(`Allow TMI Studio to run this exact command for connector "${el.dataset.approve}"?\n\n${el.dataset.cmd}`)) return;
+      try { await api(`/api/connectors/${encodeURIComponent(el.dataset.approve)}/approve-command`, { method: "POST", body: { command_line: el.dataset.cmd } }); toast("Command approved"); reload(); } catch (err) { toast(err.message, true); }
     }));
     body.querySelectorAll("[data-rm]").forEach((el) => (el.onclick = async () => { if (!confirm(`Remove connector ${el.dataset.rm}?`)) return; try { await api(`/api/connectors/${encodeURIComponent(el.dataset.rm)}`, { method: "DELETE" }); reload(); } catch (err) { toast(err.message, true); } }));
   }

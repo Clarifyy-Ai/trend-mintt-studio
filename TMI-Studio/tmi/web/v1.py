@@ -56,7 +56,7 @@ def build_services(data_dir) -> Services:
     from tmi.events import EventBus
     from tmi.library import Library
     from tmi.machines import MachineRegistry
-    from tmi.memory import MemoryStore
+    from tmi.memory.unified import store_for as memory_store_for
     from tmi.notifications import NotificationCenter
     from tmi.owner_gate import ApprovalQueue
     from tmi.pages import PageStore
@@ -76,7 +76,10 @@ def build_services(data_dir) -> Services:
 
     approvals = ApprovalQueue(persist=True, on_change=lambda status, item: publish(f"approval.{status}", item))
     jobs = JobStore()
-    worker = Worker(jobs, on_event=lambda name, job: publish(f"job.{name}", job))
+    # Worker events are already named "job.<status>"; publish them as-is (was "job.job.<status>").
+    # The worker is NOT started: tmi.queue has no handlers; every job runs on tmi.jobs.JobRunner
+    # (studio.db). JobStore stays for the /api/v1/queue views.
+    worker = Worker(jobs, on_event=lambda name, job: publish(name, job))
     notifications = NotificationCenter(data_dir / "notifications",
                                        on_created=lambda n: publish("notification.created", n))
     library = Library(data_dir / "library", on_added=lambda item: publish("library.file_added", item))
@@ -87,7 +90,7 @@ def build_services(data_dir) -> Services:
                              notifier=lambda ev, title, body, data: notifications.notify(ev, title, body, data=data))
     return Services(
         bus=bus, jobs=jobs, worker=worker, approvals=approvals,
-        memory=MemoryStore(data_dir / "memory"), skills=SkillRegistry(data_dir / "skills"),
+        memory=memory_store_for(data_dir), skills=SkillRegistry(data_dir / "skills"),
         routines=routines, library=library, notifications=notifications,
         pages=PageStore(persist=True), box=BoxManager(data_dir / "box"),
         machines=MachineRegistry(queue=approvals, persist=True),
@@ -197,7 +200,7 @@ def mount_v1(app: FastAPI, authorized: Callable[[Any], bool], ws_authorized: Cal
     app.include_router(create_webhook_router(lambda: s.routines), prefix=V1)
 
     def _startup() -> None:
-        s.worker.start()
+        # s.worker is deliberately not started (no handlers registered; see build_services).
         s.routines.start()
 
     def _shutdown() -> None:

@@ -112,6 +112,17 @@ class ComputerActionEngine:
         self.state = {"active": False, "action": "", "app": "", "started": 0.0, "last": None}
         self.listeners: list[Callable[[dict], None]] = []
         self.history: list[dict] = []
+        self._approval_listeners: list[Callable[[str, dict], None]] = []  # the one inbox
+
+    def add_approval_listener(self, fn: Callable[[str, dict], None]) -> None:
+        self._approval_listeners.append(fn)
+
+    def _approval_changed(self, status: str, item: dict) -> None:
+        for fn in list(self._approval_listeners):
+            try:
+                fn(status, self._public(item))
+            except Exception:  # noqa: BLE001
+                pass
 
     @property
     def uia(self):
@@ -147,7 +158,10 @@ class ComputerActionEngine:
         self._cancel.set()
         with self._lock:
             n = len(self.pending)
+            dropped = list(self.pending.values())
             self.pending.clear()
+        for item in dropped:
+            self._approval_changed("denied", item)
         self.permissions.revoke_all()
         self.permissions.audit("stop_all", pending_dropped=n)
         # give a running action a moment to notice, then re-arm for future requests
@@ -194,8 +208,9 @@ class ComputerActionEngine:
     def _expire(self) -> None:
         now = time.time()
         with self._lock:
-            for k in [k for k, v in self.pending.items() if v["expires"] < now]:
-                self.pending.pop(k, None)
+            gone = [self.pending.pop(k) for k in [k for k, v in self.pending.items() if v["expires"] < now]]
+        for item in gone:
+            self._approval_changed("expired", item)
 
     def preview(self, action: dict, plan: dict) -> str:
         a = action["action"]
@@ -227,6 +242,7 @@ class ComputerActionEngine:
                 "origin": origin, "_action": action, "_ident": ident}
         with self._lock:
             self.pending[pid] = item
+        self._approval_changed("pending", item)
         self.permissions.audit("action.approval_requested", app=ident["process"], action=action["action"],
                                preview=item["preview"], origin=origin)
         return {"ok": False, "status": "needs_approval", "approval": self._public(item)}
@@ -238,6 +254,7 @@ class ComputerActionEngine:
             item = self.pending.pop(approval_id, None)
         if item is None:
             return {"ok": False, "status": "failed", "error": "approval expired or unknown"}
+        self._approval_changed("granted" if decision == "approve" else "denied", item)
         if decision != "approve":
             self.permissions.audit("action.approval_denied", app=item["app"], action=item["_action"]["action"])
             return {"ok": False, "status": "denied", "error": "The owner denied this action."}

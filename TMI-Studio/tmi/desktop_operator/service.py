@@ -241,6 +241,13 @@ def get_operator(studio=None, data_dir=None) -> DesktopOperator:
         elif studio is not None and _OP.studio is None:
             _OP.studio = studio
             _OP.vision.studio = studio
+        if _OP.studio is not None and not getattr(_OP.engine, "_inbox_wired", False):
+            try:  # operator cards appear in (and resolve from) the one approval inbox
+                from tmi.approval_inbox import inbox_for, wire_operator
+                wire_operator(inbox_for(_OP.studio), _OP.studio, _OP.engine)
+                _OP.engine._inbox_wired = True
+            except Exception:  # noqa: BLE001
+                pass
         return _OP
 
 

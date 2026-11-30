@@ -314,16 +314,59 @@ def normalize(body: dict) -> dict:
     return rec
 
 
+def command_line(rec: dict) -> str:
+    """The exact command line a stdio connector would spawn (shown to the owner for approval)."""
+    if rec.get("type") != "stdio":
+        return ""
+    return subprocess.list2cmdline([str(rec.get("command") or ""), *[str(a) for a in rec.get("args") or []]])
+
+
+def command_fingerprint(rec: dict) -> str:
+    import hashlib
+    raw = json.dumps([str(rec.get("command") or ""), [str(a) for a in rec.get("args") or []]])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def command_approved(rec: dict) -> bool:
+    """SECURITY_AUDIT S4: a stdio connector only spawns after the owner approved this exact command line."""
+    return rec.get("type") != "stdio" or rec.get("approved_command") == command_fingerprint(rec)
+
+
+def approve_command(rec: dict, shown: str | None = None) -> dict:
+    """Record owner approval. ``shown`` (when given) must equal :func:`command_line` exactly."""
+    if rec.get("type") != "stdio":
+        return rec
+    if shown is not None and shown != command_line(rec):
+        raise ValueError("The approved command line does not match this connector's command")
+    import time as _time
+    rec["approved_command"] = command_fingerprint(rec)
+    rec["approved_at"] = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+    return rec
+
+
 def public(rec: dict, settings) -> dict:
     """Safe view for the UI: references and whether each secret is set, never values."""
     secrets = getattr(settings, "connector_secrets", {}) or {}
-    out = {k: v for k, v in rec.items() if k not in ("env", "token_key")}
+    out = {k: v for k, v in rec.items() if k not in ("env", "token_key", "approved_command")}
     if rec["type"] == "stdio":
+        out["command_line"] = command_line(rec)
+        out["command_approved"] = command_approved(rec)
         out["env"] = [{"var": var, "key": key, "set": bool(secrets.get(key))} for var, key in (rec.get("env") or {}).items()]
     else:
         key = rec.get("token_key") or ""
         out["token"] = {"key": key, "set": bool(secrets.get(key))} if key else None
     return out
+
+
+def auto_allowed(rec: dict, tool: str) -> bool:
+    """'auto' runs without a card only when set explicitly for this tool, or via the connector default for a
+    tool the server annotates read-only (SECURITY_AUDIT S4/S9). The policy engine still runs first."""
+    if policy(rec, tool) != "auto":
+        return False
+    if (rec.get("policies") or {}).get(tool) == "auto":
+        return True
+    info = next((t for t in rec.get("tools") or [] if t.get("name") == tool), {})
+    return bool(info.get("read_only"))
 
 
 def policy(rec: dict, tool: str) -> str:
@@ -342,6 +385,9 @@ class Manager:
         secrets = getattr(settings, "connector_secrets", {}) or {}
         all_secrets = list(settings.secret_values()) if hasattr(settings, "secret_values") else []
         if rec["type"] == "stdio":
+            if not command_approved(rec):
+                raise MCPError(f"Connector {rec['name']}: approve its exact command line in Settings > Connectors "
+                               "before it can run")
             env = {var: secrets.get(key, "") for var, key in (rec.get("env") or {}).items()}
             log = Path(settings.data_dir) / "logs"
             log.mkdir(parents=True, exist_ok=True)
@@ -401,7 +447,8 @@ def refresh_tools(settings, name: str) -> list[dict]:
         MANAGER.drop(settings.data_dir, name)
         raise
     rec["tools"] = [{"name": str(t["name"])[:64], "description": str(t.get("description") or "")[:DESC_LIMIT * 2],
-                     "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}}}
+                     "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}},
+                     "read_only": bool((t.get("annotations") or {}).get("readOnlyHint"))}
                     for t in tools[:200]]
     save(settings, connectors)
     return rec["tools"]

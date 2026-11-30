@@ -45,6 +45,32 @@ def test_validate_accepts(tmp_path):
     assert updater.validate_installer("TMI-Studio-Setup-0.7.0.exe", tmp_path, "0.6.0").name == "TMI-Studio-Setup-0.7.0.exe"
 
 
+def test_launch_verifies_sha256_before_running(tmp_path, monkeypatch):
+    """S14: no sidecar / wrong hash / bad signature -> nothing is executed."""
+    import hashlib
+
+    launched = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    name = "TMI-Studio-Setup-0.7.0.exe"
+    _mk(tmp_path, name)
+    with pytest.raises(ValueError, match="checksum"):
+        updater.launch(name, tmp_path, signature_check=lambda p: "NotSigned")
+    (tmp_path / (name + ".sha256")).write_text("0" * 64 + f"  {name}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match"):
+        updater.launch(name, tmp_path, signature_check=lambda p: "NotSigned")
+    good = hashlib.sha256(b"x").hexdigest()
+    (tmp_path / (name + ".sha256")).write_text(f"{good}  {name}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="HashMismatch"):
+        updater.launch(name, tmp_path, signature_check=lambda p: "HashMismatch")
+    monkeypatch.setenv("TMI_UPDATE_REQUIRE_SIGNATURE", "1")
+    with pytest.raises(ValueError, match="valid signature"):
+        updater.launch(name, tmp_path, signature_check=lambda p: "NotSigned")
+    assert launched == []
+    monkeypatch.delenv("TMI_UPDATE_REQUIRE_SIGNATURE")
+    out = updater.launch(name, tmp_path, signature_check=lambda p: "NotSigned")
+    assert out["sha256"] == good and out["signature"] == "NotSigned" and len(launched) == 1
+
+
 def test_launch_requires_config(monkeypatch):
     monkeypatch.delenv("TMI_UPDATE_DIR", raising=False)
     with pytest.raises(ValueError):

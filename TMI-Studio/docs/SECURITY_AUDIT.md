@@ -1,6 +1,6 @@
 # TMI Studio — Security Audit (Phase 0)
 
-Date: 2026-11-29. Static code review (read-only) plus existing reports
+Date: 2026-11-29; remediation status updated 2026-11-30 (see §4). Static code review (read-only) plus existing reports
 (`reference/TMI_SECURITY_AND_APPROVAL_REPORT.md`, `TREND_MINTT_SECURITY_AND_APPROVALS.md`,
 `TMI_REAL_COMPUTER_VERIFICATION_2026-11-24.md`). No penetration testing was performed.
 
@@ -68,3 +68,25 @@ No Critical findings. The local API guard, spend gate and per-action confirmatio
 - Sub-agents never get approval power; approvals stay owner-only (as `tmi/orchestrator/agents.py` docstring states).
 - New file writers (documents) must confine output to the data dir and never overwrite inputs.
 - Routine runners must pass routine budget into `Gate` and queue any `ask` decision as an owner card.
+
+## 4. Remediation status (2026-11-30, uncommitted on top of `42dee7a`)
+
+Tests: `tests/test_consolidation.py` (new), plus adapted `test_agent_parity.py`, `test_mcp.py`,
+`test_updater.py`, `test_integration_v06.py`, `test_agent_runtime.py`. Fake transports only; nothing paid.
+
+| # | Status | What changed |
+|---|---|---|
+| S1 | **Fixed** | The v1 loop is deleted; every Auto run goes through `AgentRuntime` (PolicyEngine + `<untrusted_tool_output>` fencing). `set_engine("v1")` raises; a stale `TMI_AGENT_RUNTIME=v1` / `agent_runtime.json` is ignored with a warning. Classic chat tool calls now pass `PolicyEngine` (`agent_runtime.guarded_dispatch`; ask/deny are refused there) and results are fenced (`fenced_result`). |
+| S2 | **Fixed** | `MCP_*` connector secrets are vault-only (`config.is_secret_name`): saved by `/api/connectors` via `save_settings_values` → Windows Credential Manager, read back via `vault.list_names()`, migrated out of `.env` by `import_env_to_vault`, shown only as set/missing. |
+| S3 | **Fixed (vault import)** | `.env` → vault migration now runs on every non-test start (source runs too); opt-out `TMI_VAULT_IMPORT=0`. Not done: OneDrive-folder warning / Windows ACL on `.env` (after migration `.env` holds no secrets). |
+| S4 | **Fixed** | A stdio connector never spawns until the owner approves its exact command line (`POST /api/connectors/{name}/approve-command` with the displayed `command_line`, or `approve_command` on add; fingerprint = SHA-256 of command+args, so any change needs re-approval). `auto` no longer bypasses the policy engine: the call is evaluated as `mcp.<connector>.<tool>`; deny → error, ask → confirm card; connector-default `auto` applies only to tools the server annotates `readOnlyHint` (per-tool explicit `auto` still requires policy "allow"). |
+| S5 | **Fixed** | `DESKTOP_TOOLS` are offered only to agents with the `desktop` grant (new `TOOL_NAMES` entry). Orchestrator sub-agents already have explicit per-agent tool lists. Not done: time-limiting "allow session". |
+| S6 | **Fixed** | `TMI_WEB_TOKEN` is honoured only with `TMI_DEV_PIN_TOKEN=1` in a non-frozen run and ≥32 chars; otherwise ignored with a warning. |
+| S7 | **Fixed** | One approval inbox: `studio.db.approvals` (`/api/approvals`) is the source of truth; owner_gate, routines, desktop operator and Auto-run confirm/edit cards are mirrored with `source` and resolve through `tmi/approval_inbox.py`. Voice mode's `/api/approvals/{id}/approve` therefore covers all of them (paid cards still need the spoken amount). Mirrored rows can never be `kind=spend`. |
+| S8 | Open (Low) | Webhook secret still in the URL path; mitigations unchanged. |
+| S9 | **Partly fixed** | MCP tools record `readOnlyHint` annotations; default `auto` only for read-only tools; all MCP calls are policy-evaluated. Hard-rule keyword heuristics unchanged. |
+| S10 | **Fixed** | `start-process`, `invoke-command`, `new-service`, `sc create/config/delete`, `schtasks`, `register-scheduledtask`, `new/enter-pssession` classify as high (approval still mandatory for anything not allowlisted). |
+| S11 | **Fixed** | Duplicate `Settings.vault` field removed. |
+| S12 | Open (Info) | Mock v1 services are not yet labelled in API/UI. |
+| S13 | **Fixed** | `Content-Security-Policy` (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`, `connect-src 'self' ws://<host>`, `blob:`/`data:` for media) and `X-Content-Type-Options: nosniff` on every response. Not verified visually in the packaged WebView2 window this round. |
+| S14 | **Fixed (hash) / partial (signature)** | `updater.launch` refuses unless `<installer>.sha256` (written by `tools/build_installer.py`) matches; Authenticode status via `Get-AuthenticodeSignature`: any status other than Valid/NotSigned is refused; NotSigned is allowed unless `TMI_UPDATE_REQUIRE_SIGNATURE=1` (no signing certificate exists yet). |

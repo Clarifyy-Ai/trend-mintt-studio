@@ -230,6 +230,11 @@ class Database:
         conversation_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(conversations)")}
         if "active_project_id" not in conversation_columns:
             self._conn.execute("ALTER TABLE conversations ADD COLUMN active_project_id TEXT NOT NULL DEFAULT ''")
+        approval_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(approvals)")}
+        for column in ("source", "tool", "title", "detail"):  # one approval inbox (tmi.approval_inbox)
+            if column not in approval_columns:
+                default = "'gate'" if column == "source" else "''"
+                self._conn.execute(f"ALTER TABLE approvals ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}")
         task_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(universal_tasks)")}
         for column in ("plan_json", "estimate_json"):
             if column not in task_columns:
@@ -790,9 +795,14 @@ class Database:
         stage: str = "",
         note: str = "",
         status: str = "pending",
+        source: str = "gate",
+        tool: str = "",
+        title: str = "",
+        detail: str = "",
+        approval_id: str = "",
     ) -> dict:
         approval = {
-            "id": uuid.uuid4().hex[:12],
+            "id": approval_id or uuid.uuid4().hex[:12],
             "kind": kind,
             "provider": provider,
             "operation": operation,
@@ -803,12 +813,18 @@ class Database:
             "note": note,
             "created_at": now(),
             "updated_at": now(),
+            "source": source,
+            "tool": tool,
+            "title": title,
+            "detail": detail,
         }
         self._execute(
             """INSERT INTO approvals
-               (id, kind, provider, operation, amount_usd, episode_id, stage, status, note, created_at, updated_at)
+               (id, kind, provider, operation, amount_usd, episode_id, stage, status, note, created_at, updated_at,
+                source, tool, title, detail)
                VALUES
-               (:id, :kind, :provider, :operation, :amount_usd, :episode_id, :stage, :status, :note, :created_at, :updated_at)""",
+               (:id, :kind, :provider, :operation, :amount_usd, :episode_id, :stage, :status, :note, :created_at,
+                :updated_at, :source, :tool, :title, :detail)""",
             approval,
             commit=True,
         )

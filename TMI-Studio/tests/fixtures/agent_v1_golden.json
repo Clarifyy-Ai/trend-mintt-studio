@@ -1,0 +1,401 @@
+{
+ "bad_args_and_unknown": {
+  "chat_calls": 3,
+  "views": [
+   {
+    "error": "",
+    "final": "ok",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"nope\": 1}",
+      "call_id": "call_1",
+      "name": "generate_image",
+      "result": "Bad arguments for generate_image: unknown ['nope'] or missing ['prompt']",
+      "status": "error"
+     },
+     {
+      "args": "{}",
+      "call_id": "call_1",
+      "name": "ghost_tool",
+      "result": "Unknown tool or bad arguments: ghost_tool",
+      "status": "error"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "image_approve": {
+  "chat_calls": 2,
+  "views": [
+   {
+    "error": "",
+    "final": "",
+    "id": "<id>",
+    "media": [
+     "/media/media/images/2026-11-30/openai_<ts>_1.png"
+    ],
+    "notice": "",
+    "pending": {
+     "approval": {
+      "amount_inr": 5.88,
+      "amount_usd": 0.07,
+      "id": "<id>",
+      "note": "Generate 1 image: temple",
+      "operation": "image_generate",
+      "provider": "openai",
+      "status": "pending"
+     },
+     "approval_id": "<id>",
+     "call": {
+      "arguments": {
+       "prompt": "temple"
+      },
+      "id": "call_1",
+      "name": "generate_image"
+     },
+     "kind": "spend",
+     "tool": "generate_image"
+    },
+    "status": "awaiting_approval",
+    "steps": [
+     {
+      "args": "{\"prompt\": \"temple\"}",
+      "call_id": "call_1",
+      "media": [
+       "/media/media/images/2026-11-30/openai_<ts>_1.png"
+      ],
+      "name": "generate_image",
+      "result": "done",
+      "status": "done"
+     }
+    ],
+    "stream_text": ""
+   },
+   {
+    "error": "",
+    "final": "Here it is.",
+    "id": "<id>",
+    "media": [
+     "/media/media/images/2026-11-30/openai_<ts>_1.png"
+    ],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"prompt\": \"temple\"}",
+      "call_id": "call_1",
+      "media": [
+       "/media/media/images/2026-11-30/openai_<ts>_1.png"
+      ],
+      "name": "generate_image",
+      "result": "done",
+      "status": "done"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "image_deny": {
+  "chat_calls": 2,
+  "views": [
+   {
+    "error": "",
+    "final": "",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": {
+     "approval": {
+      "amount_inr": 5.88,
+      "amount_usd": 0.07,
+      "id": "<id>",
+      "note": "Generate 1 image: cat",
+      "operation": "image_generate",
+      "provider": "openai",
+      "status": "pending"
+     },
+     "approval_id": "<id>",
+     "call": {
+      "arguments": {
+       "prompt": "cat"
+      },
+      "id": "call_1",
+      "name": "generate_image"
+     },
+     "kind": "spend",
+     "tool": "generate_image"
+    },
+    "status": "awaiting_approval",
+    "steps": [
+     {
+      "args": "{\"prompt\": \"cat\"}",
+      "call_id": "call_1",
+      "name": "generate_image",
+      "result": "The owner denied this step. Do not retry it.",
+      "status": "denied"
+     }
+    ],
+    "stream_text": ""
+   },
+   {
+    "error": "",
+    "final": "Skipped.",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"prompt\": \"cat\"}",
+      "call_id": "call_1",
+      "name": "generate_image",
+      "result": "The owner denied this step. Do not retry it.",
+      "status": "denied"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "max_turns": {
+  "chat_calls": 8,
+  "views": [
+   {
+    "error": "",
+    "final": "Done.",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m0",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m1",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m2",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m3",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m4",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m5",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     },
+     {
+      "args": "{\"request\": \"x\"}",
+      "call_id": "m6",
+      "name": "check_capabilities",
+      "result": "Ready.",
+      "status": "done"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "plain_answer": {
+  "chat_calls": 1,
+  "views": [
+   {
+    "error": "",
+    "final": "Hello!",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [],
+    "stream_text": ""
+   }
+  ]
+ },
+ "secret_saved": {
+  "chat_calls": 2,
+  "views": [
+   {
+    "error": "",
+    "final": "",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": {
+     "call": {
+      "arguments": {
+       "key_name": "ELEVENLABS_API_KEY",
+       "reason": "voice"
+      },
+      "id": "call_1",
+      "name": "request_api_key"
+     },
+     "key_name": "ELEVENLABS_API_KEY",
+     "kind": "secret",
+     "reason": "voice",
+     "title": "Add ELEVENLABS_API_KEY",
+     "tool": "request_api_key"
+    },
+    "status": "awaiting_approval",
+    "steps": [
+     {
+      "args": "{\"key_name\": \"ELEVENLABS_API_KEY\", \"reason\": \"voice\"}",
+      "call_id": "call_1",
+      "name": "request_api_key",
+      "result": "done",
+      "status": "done"
+     }
+    ],
+    "stream_text": ""
+   },
+   {
+    "error": "",
+    "final": "Saved, thanks.",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"key_name\": \"ELEVENLABS_API_KEY\", \"reason\": \"voice\"}",
+      "call_id": "call_1",
+      "name": "request_api_key",
+      "result": "done",
+      "status": "done"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "secret_skip": {
+  "chat_calls": 2,
+  "views": [
+   {
+    "error": "",
+    "final": "",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": {
+     "call": {
+      "arguments": {
+       "key_name": "ELEVENLABS_API_KEY",
+       "reason": "voice"
+      },
+      "id": "call_1",
+      "name": "request_api_key"
+     },
+     "key_name": "ELEVENLABS_API_KEY",
+     "kind": "secret",
+     "reason": "voice",
+     "title": "Add ELEVENLABS_API_KEY",
+     "tool": "request_api_key"
+    },
+    "status": "awaiting_approval",
+    "steps": [
+     {
+      "args": "{\"key_name\": \"ELEVENLABS_API_KEY\", \"reason\": \"voice\"}",
+      "call_id": "call_1",
+      "name": "request_api_key",
+      "result": "The owner skipped adding this key. Do not ask again this run.",
+      "status": "error"
+     }
+    ],
+    "stream_text": ""
+   },
+   {
+    "error": "",
+    "final": "No key, fine.",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"key_name\": \"ELEVENLABS_API_KEY\", \"reason\": \"voice\"}",
+      "call_id": "call_1",
+      "name": "request_api_key",
+      "result": "The owner skipped adding this key. Do not ask again this run.",
+      "status": "error"
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ },
+ "terminal_proposed": {
+  "chat_calls": 2,
+  "views": [
+   {
+    "error": "",
+    "final": "Approve to run it.",
+    "id": "<id>",
+    "media": [],
+    "notice": "",
+    "pending": null,
+    "status": "done",
+    "steps": [
+     {
+      "args": "{\"command\": \"dir\", \"reason\": \"list\"}",
+      "call_id": "call_1",
+      "name": "run_terminal_command",
+      "result": "awaiting user approval",
+      "status": "done",
+      "ui": {
+       "terminal": {
+        "command": "dir",
+        "created_at": "<time>",
+        "cwd": null,
+        "id": "<id>",
+        "reason": "list",
+        "risk": "low",
+        "shell": "powershell",
+        "status": "pending"
+       }
+      }
+     }
+    ],
+    "stream_text": ""
+   }
+  ]
+ }
+}

@@ -370,6 +370,9 @@ def test_allow_session_is_not_an_agent_tool(make, client, monkeypatch):
     monkeypatch.setattr(auto_agent, "desktop_available", lambda: True)
     studio, fake, agent, conv, chat = make()
     names = {t.name for t in auto_agent.tools_for(agent, None, studio)}
+    assert "desktop_click" not in names  # S5: desktop tools need an explicit per-agent grant
+    agent = studio.db.update_agent(agent["id"], {"enabled_tools": agent["enabled_tools"] + ",desktop"})
+    names = {t.name for t in auto_agent.tools_for(agent, None, studio)}
     assert "desktop_click" in names and "memory_add" in names and "vision_analyze" in names
     assert not any("allow" in n or "approve_path" in n for n in names)
     assert not {"set_allow_session", "approve_path"} & {s["name"] for s in dc.TOOLS}

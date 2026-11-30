@@ -57,6 +57,9 @@ _HIGH = [
     r"(invoke-webrequest|\biwr\b|\bcurl\b|\bwget\b|invoke-restmethod|\birm\b).*\|\s*(iex|invoke-expression|sh|bash)\b",
     r"\biex\b", r"\binvoke-expression\b", r"(^|[^>2&])>(?!>)\s*[^\s&]", r"\bset-content\b", r"\bout-file\b",
     r"\bmove-item\b", r"\b(mv|move)\b", r"\bchmod\b", r"\bchown\b", r"\bsudo\b", r"\bsetx\b",
+    # SECURITY_AUDIT S10: process/service/remote-execution and scheduled-task creation
+    r"\bstart-process\b", r"\binvoke-command\b", r"\bnew-service\b", r"\bsc(\.exe)?\s+(create|config|delete)\b",
+    r"\bschtasks\b", r"\bregister-scheduledtask\b", r"\bnew-pssession\b", r"\benter-pssession\b",
 ]
 _LOW = re.compile(
     r"^\s*(get-childitem|gci|dir|ls|cat|type|get-content|gc|pwd|get-location|whoami|hostname|where(\.exe)?|"

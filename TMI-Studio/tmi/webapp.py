@@ -99,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     server, thread, url = start_server(args.port or free_port())
     webview = None
     if args.headless:
-        # Install verification / tools: open this link once, or use `Authorization: Bearer $TMI_WEB_TOKEN`.
+        # Install verification / tools: open this link once. A pinned `Authorization: Bearer $TMI_WEB_TOKEN`
+        # works only in a source run with the dev flag TMI_DEV_PIN_TOKEN=1 (SECURITY_AUDIT S6).
         print(f"TMI_WEB_BOOTSTRAP_URL={url}", flush=True)
         try:
             while thread.is_alive():

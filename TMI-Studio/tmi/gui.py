@@ -2978,6 +2978,8 @@ class App:
         providers = (
             ("OpenAI / ChatGPT", "openai", ("OPENAI_API_KEY",), ("TMI_OPENAI_MODEL",)),
             ("Google Gemini", "gemini", ("GEMINI_API_KEY",), ("TMI_GEMINI_MODEL",)),
+            ("Anthropic / xAI / OpenRouter (Auto chat, spend-gated)", "llm_router",
+             ("ANTHROPIC_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"), ()),
             ("ElevenLabs narration", "elevenlabs", ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID"), ("TMI_ELEVEN_MODEL",)),
             ("Research search", "search", ("TAVILY_API_KEY", "SERPER_API_KEY"), ()),
             ("Images and video", "media", ("IMAGE_API_KEY", "VIDEO_API_KEY", "KLING_API_KEY", "RUNWAY_API_KEY"), ()),

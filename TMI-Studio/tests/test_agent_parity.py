@@ -1,8 +1,10 @@
-"""Parity: the same scripted conversations through auto_agent v1 (legacy loop) and v2 (AgentRuntime)
-must produce the same view() field by field (ids normalised)."""
+"""Parity: scripted conversations through the single engine (v2 AgentRuntime) must produce the same
+view() field by field (ids normalised) as the removed v1 loop did. The v1 views were recorded into
+``tests/fixtures/agent_v1_golden.json`` just before v1 was deleted (SECURITY_AUDIT S1)."""
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -30,7 +32,7 @@ def run_engine(tmp_path, monkeypatch):
     made = []
 
     def _run(engine, replies, text, decisions=(), extra_tools="", env=None, values=()):
-        monkeypatch.setattr(v2, "DEFAULT_ENGINE", engine)
+        assert engine == "v2", "v1 was removed"
         fake = Fake(replies)
         base = tmp_path / engine / str(len(made))
         studio = Studio.open(project=base, data_path=base / "data", use_process_env=False, transport=fake,
@@ -43,7 +45,7 @@ def run_engine(tmp_path, monkeypatch):
         studio.gate.grant(row["id"])
         conv = studio.db.active_conversation_id(agent["id"])
         run = auto_agent.start_run(studio, agent, conv, text, row["id"])
-        assert run.get("engine", "v1") == engine
+        assert run.get("engine") == engine
         views = [auto_agent.advance(studio, run["id"])]
         values = list(values)
         for d in decisions:
@@ -79,17 +81,20 @@ SCENARIOS = {
 KNOWN_GAPS = {"secret_skip": {"steps"}}
 
 
+GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "agent_v1_golden.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_view_parity(run_engine, name):
     sc = SCENARIOS[name]
-    _, fake1, views1 = run_engine("v1", **sc)
+    views1, calls1 = GOLDEN[name]["views"], GOLDEN[name]["chat_calls"]
     _, fake2, views2 = run_engine("v2", **sc)
     assert len(views1) == len(views2)
     for a, b in zip(views1, views2):
         assert set(a) == set(b) == VIEW_KEYS
         for key in sorted(VIEW_KEYS - KNOWN_GAPS.get(name, set())):
             assert _norm(a[key]) == _norm(b[key]), f"{name}: view[{key!r}] differs"
-    assert len(fake1.chat_bodies) == len(fake2.chat_bodies)
+    assert calls1 == len(fake2.chat_bodies)
     for body in fake2.chat_bodies:
         assert KEY not in body and "el-secret-value-987654" not in body
 
@@ -144,8 +149,10 @@ def test_engine_setting(tmp_path):
     studio = Studio.open(project=tmp_path, data_path=tmp_path / "data", use_process_env=False, environ={})
     try:
         assert v2.engine(studio) == "v2"
-        v2.set_engine(studio, "v1")
-        assert v2.engine(studio) == "v1"
+        with pytest.raises(ValueError, match="removed"):
+            v2.set_engine(studio, "v1")  # S1: the policy-free loop cannot be re-enabled
+        (tmp_path / "data" / "agent_runtime.json").write_text('{"engine": "v1"}', encoding="utf-8")
+        assert v2.engine(studio) == "v2"  # a stale v1 setting is ignored
         with pytest.raises(ValueError):
             v2.set_engine(studio, "v3")
         assert isinstance(v2.studio_router(studio), MockLLM)  # mock mode: no network, ever

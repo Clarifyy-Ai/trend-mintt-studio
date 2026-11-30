@@ -56,7 +56,14 @@ def main(argv: list[str] | None = None) -> int:
     print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
     rc = subprocess.call(cmd)
     if rc == 0:
-        print(f"Installer: {ROOT / 'releases' / f'TMI-Studio-Setup-{args.version}.exe'}")
+        installer = ROOT / 'releases' / f'TMI-Studio-Setup-{args.version}.exe'
+        print(f"Installer: {installer}")
+        if installer.is_file():  # sidecar checksum the in-app updater verifies before launching (S14)
+            import hashlib
+            digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+            installer.with_name(installer.name + ".sha256").write_text(f"{digest}  {installer.name}\n",
+                                                                         encoding="utf-8")
+            print(f"SHA-256: {digest}")
     return rc
 
 

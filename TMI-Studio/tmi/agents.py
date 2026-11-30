@@ -74,7 +74,7 @@ def seed_agents(db) -> None:
 
 
 TOOL_NAMES = frozenset({"status", "jobs", "estimate", "produce", "approve", "review", "resume", "create",
-                        "browser", "terminal", "code", "mcp",
+                        "browser", "terminal", "code", "mcp", "desktop",
                         "list_projects", "create_project", "inspect_project", "get_job_status",
                         "inspect_media", "estimate_production_cost", "edit_attached_video",
                         "advance_documentary"})
@@ -88,14 +88,19 @@ def _tools(value) -> str:
     return ",".join(sorted(names))
 
 
+# anthropic / xai / openrouter run Auto chat through tmi.llm behind the spend gate (tmi.llm.gateway)
+AGENT_PROVIDERS = ("openai", "gemini", "ollama", "anthropic", "xai", "openrouter")
+
+
 def create_agent(db, *, name: str, provider: str, model: str, context_label: str, system_prompt: str,
                  memory: str = "", enabled_tools="status,jobs,estimate,produce") -> dict:
-    if provider not in ("openai", "gemini", "ollama"):
-        raise TMIError("provider must be openai, gemini or ollama")
+    if provider not in AGENT_PROVIDERS:
+        raise TMIError("provider must be one of " + ", ".join(AGENT_PROVIDERS))
     if not name.strip() or not system_prompt.strip() or not context_label.strip():
         raise TMIError("name, context, and system prompt are required")
     if not model.strip():
-        model = PROVIDERS[provider + "_chat"]["model"]
+        from tmi.llm.gateway import DEFAULT_MODELS
+        model = DEFAULT_MODELS.get(provider) or PROVIDERS[provider + "_chat"]["model"]
     return db.add_agent(
         name=name.strip(),
         provider=provider,
@@ -116,8 +121,8 @@ def update_agent(db, agent_id: str, *, name=None, provider=None, model=None, con
         "name": name, "provider": provider, "model": model, "context_label": context_label,
         "system_prompt": system_prompt, "memory": memory,
     }.items() if value is not None}
-    if "provider" in changes and changes["provider"] not in ("openai", "gemini", "ollama"):
-        raise TMIError("provider must be openai, gemini or ollama")
+    if "provider" in changes and changes["provider"] not in AGENT_PROVIDERS:
+        raise TMIError("provider must be one of " + ", ".join(AGENT_PROVIDERS))
     for key in ("name", "model", "context_label", "system_prompt"):
         if key in changes and not changes[key]:
             raise TMIError(f"{key} cannot be empty")

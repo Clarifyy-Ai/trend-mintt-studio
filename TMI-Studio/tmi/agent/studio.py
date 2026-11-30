@@ -14,8 +14,9 @@ drives the loop; every legacy side effect is a hook:
     agent_runtime.dispatch tools      wrapped as AgentTool
     memory / skills                   tmi.memory MemoryStore + tmi.skills SkillRegistry (context, tools, logging)
 
-Engine choice: ``settings.agent_runtime`` attribute, else env ``TMI_AGENT_RUNTIME``, else
-``<data_dir>/agent_runtime.json`` ({"engine": "v1"|"v2"}), else ``"v2"``.
+Engine: v2 is the only engine. The legacy v1 loop was removed (SECURITY_AUDIT S1: it skipped the
+PolicyEngine and untrusted-output fencing). A stale ``TMI_AGENT_RUNTIME=v1`` / ``agent_runtime.json``
+value is ignored with a warning; ``set_engine("v1")`` is refused.
 """
 
 from __future__ import annotations
@@ -29,13 +30,15 @@ from typing import Any
 from tmi.agent.runtime import AgentRuntime, AgentTool, MockLLM, from_auto_tool, studio_hooks
 from tmi.llm.types import ChatResponse, ToolCall, Usage
 
-ENGINES = ("v1", "v2")
+ENGINES = ("v2",)
+REMOVED_ENGINES = ("v1",)
 DEFAULT_ENGINE = "v2"
 _FILE = "agent_runtime.json"
 
 
 # ---------------------------------------------------------------- engine setting
 def engine(studio) -> str:
+    """Always "v2". A configured "v1" (env / settings / agent_runtime.json) is ignored and logged."""
     value = getattr(studio.settings, "agent_runtime", None) or os.environ.get("TMI_AGENT_RUNTIME", "")
     if not value:
         try:
@@ -43,10 +46,15 @@ def engine(studio) -> str:
         except (OSError, ValueError, AttributeError):
             value = ""
     value = str(value).strip().lower()
-    return value if value in ENGINES else DEFAULT_ENGINE
+    if value in REMOVED_ENGINES:
+        import logging
+        logging.getLogger("tmi.agent").warning("agent engine %r was removed; using v2 (policy + fencing)", value)
+    return DEFAULT_ENGINE
 
 
 def set_engine(studio, value: str) -> None:
+    if value in REMOVED_ENGINES:
+        raise ValueError(f"agent engine {value!r} was removed: it bypassed the safety policy. Only v2 is available.")
     if value not in ENGINES:
         raise ValueError(f"agent_runtime must be one of {ENGINES}")
     from tmi.tools.code_assist import atomic_write_json
@@ -130,12 +138,9 @@ _STORE_LOCK = threading.Lock()
 
 
 def memory_v2(studio):
-    from tmi.memory.store import MemoryStore
-    key = "mem:" + str(Path(studio.settings.data_dir))
-    with _STORE_LOCK:
-        if key not in _STORES:
-            _STORES[key] = MemoryStore(Path(studio.settings.data_dir) / "memory")
-        return _STORES[key]
+    """The one memory store for this data dir (shared with /api/memory, /api/v1/memory, memory_* tools)."""
+    from tmi.memory.unified import store_for
+    return store_for(studio.settings.data_dir)
 
 
 def skills_v2(studio):
@@ -200,7 +205,7 @@ def _after_run_memory(studio, run) -> None:
         store.log_message(run["conv_id"], "user", text)
         if run.get("final"):
             store.log_message(run["conv_id"], "assistant", run["final"])
-        store.extract_and_store(text, source=run["conv_id"])
+        # "remember that ..." facts were already saved (secret-refusing) when the run was created.
     except Exception:  # noqa: BLE001
         pass
 
@@ -305,11 +310,15 @@ def build_runtime(studio, run: dict) -> AgentRuntime:
 
     def on_pause(r, pending):
         base["on_pause"](r, pending)
+        from tmi.approval_inbox import mirror_run_pause
+        mirror_run_pause(studio, r, pending)
         task("WAITING_FOR_APPROVAL", approvals={"tool": pending["tool"], "kind": pending["kind"],
                                                 "id": pending.get("approval_id", ""), "status": "pending"})
         auto_agent._persist(r, studio)
 
     def on_resolve(r, pending, approved):
+        from tmi.approval_inbox import settle_run_pause
+        settle_run_pause(studio, r, pending, approved)
         task(None, approvals={"tool": pending["tool"], "kind": pending["kind"], "id": pending.get("approval_id", ""),
                               "status": "approved" if approved else "denied"})
 

@@ -62,6 +62,7 @@ class ApprovalQueue:
         self._resumers: dict[str, Callable[[dict, dict], Any]] = {}
         self.persist, self.url = persist, url
         self.on_change = on_change  # e.g. publish "approval.<status>" on the event bus
+        self._listeners: list[Callable[[str, dict], None]] = []  # e.g. the one inbox (tmi.approval_inbox)
         if persist:
             self._load()
 
@@ -91,11 +92,15 @@ class ApprovalQueue:
                 row.card, row.args, row.context = p.card, _jsonable(p.args), _jsonable(p.context)
                 row.status, row.result, row.error = p.status, _jsonable(p.result), p.error
                 row.approver, row.updated_at = p.approver, now
-        if self.on_change:
+        for fn in ([self.on_change] if self.on_change else []) + list(self._listeners):
             try:
-                self.on_change(p.status, self.status(approval_id))
+                fn(p.status, self.status(approval_id))
             except Exception:  # noqa: BLE001 - observers never break the gate
                 pass
+
+    def add_listener(self, fn: Callable[[str, dict], None]) -> None:
+        """``fn(status, item)`` on every card change (creation, approval, denial, failure)."""
+        self._listeners.append(fn)
 
     def register_resumer(self, tool: str, fn: Callable[[dict, dict], Any]) -> None:
         """``fn(args, context)`` executes ``tool`` for a card whose closure was lost in a restart.

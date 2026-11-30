@@ -527,7 +527,9 @@ OLLAMA = "ollama"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _STATUS_CACHE: dict[str, tuple[float, dict]] = {}
 STATUS_TTL_S = 30.0
-CLOUD_KEYS = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
+CLOUD_KEYS = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY",
+              # chat-only providers served by tmi.llm (tmi.llm.gateway) behind the same spend gate
+              "anthropic": "ANTHROPIC_API_KEY", "xai": "XAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 
 
 def ollama_base_url(settings=None) -> str:
@@ -765,7 +767,8 @@ def fallback_reason(exc: BaseException) -> str | None:
 
 
 def fallback_notice(provider: str, reason: str) -> str:
-    name = {"openai": "OpenAI", "gemini": "Gemini"}.get(provider, provider)
+    name = {"openai": "OpenAI", "gemini": "Gemini", "anthropic": "Anthropic", "xai": "xAI",
+            "openrouter": "OpenRouter"}.get(provider, provider)
     if reason == "no key":
         return f"No {name} key configured — answered with local Ollama."
     return f"{name} failed ({reason}) — answered with local Ollama."

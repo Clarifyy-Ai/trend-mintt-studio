@@ -7,6 +7,7 @@ JobRunner, config and integrations. Never returns or logs API key values.
 from __future__ import annotations
 
 import importlib
+import json
 import hashlib
 import hmac
 import mimetypes
@@ -135,6 +136,33 @@ def _clean(studio, value):
     return value
 
 
+CSP_TEMPLATE = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; "
+                "connect-src 'self' ws://{host}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; "
+                "form-action 'self'; frame-ancestors 'none'")
+
+
+def _pinned_token() -> str:
+    """SECURITY_AUDIT S6: TMI_WEB_TOKEN pins the session token only with the dev flag TMI_DEV_PIN_TOKEN=1
+    (never in a packaged build). Otherwise every launch gets a fresh random token."""
+    import logging
+    import sys
+
+    token = os.environ.get("TMI_WEB_TOKEN", "")
+    if not token:
+        return ""
+    dev = os.environ.get("TMI_DEV_PIN_TOKEN", "").strip().lower() in ("1", "true", "yes")
+    log = logging.getLogger("tmi.web")
+    if not dev or getattr(sys, "frozen", False):
+        log.warning("TMI_WEB_TOKEN ignored: token pinning needs TMI_DEV_PIN_TOKEN=1 in a source (dev) run")
+        return ""
+    if len(token) < 32:
+        log.warning("TMI_WEB_TOKEN ignored: it must be at least 32 characters")
+        return ""
+    log.warning("TMI_WEB_TOKEN pins the local API session token (dev flag TMI_DEV_PIN_TOKEN=1)")
+    return token
+
+
 def chat_estimate_usd(studio, agent: dict, text: str) -> float:
     """Same provisional cap the desktop GUI shows before a live chat."""
     from tmi.catalog import openai_estimate_usd, rough_tokens
@@ -149,7 +177,8 @@ def chat_estimate_usd(studio, agent: dict, text: str) -> float:
         floor = 0.005 if agent.get("model") == "gpt-6-luna" else 0.15
         amount = max(floor, openai_estimate_usd(rough_tokens(prompt), 400, agent.get("model", "")) * 3)
     else:
-        amount = max(0.15, float(studio.settings.estimates.get("gemini_chat") or 0.05) * 3)
+        per_turn = studio.settings.estimates.get(f"{agent['provider']}_chat") or 0.05
+        amount = max(0.15, float(per_turn) * 3)
     return round(amount, 4)
 
 
@@ -182,7 +211,7 @@ def create_app(studio=None) -> FastAPI:
     app.include_router(importlib.import_module("tmi.web.routes_operator").build_router(app, studio))
     # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
     # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
-    app.state.local_session = os.environ.get("TMI_WEB_TOKEN") or secrets.token_urlsafe(32)
+    app.state.local_session = _pinned_token() or secrets.token_urlsafe(32)
     app.state.bootstrap_token = secrets.token_urlsafe(32)
     app.state.bootstrap_used = False
     app.state.allowed_port = None  # set by the launcher to pin the Host header to the exact port
@@ -249,6 +278,15 @@ def create_app(studio=None) -> FastAPI:
                                 status_code=401)
         return await call_next(request)
 
+    @app.middleware("http")
+    async def content_security_policy(request: Request, call_next):
+        """SECURITY_AUDIT S13: same-origin only CSP (model output is rendered as markdown in the UI)."""
+        response = await call_next(request)
+        host = request.headers.get("host", "").lower()
+        response.headers.setdefault("Content-Security-Policy", CSP_TEMPLATE.format(host=host))
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
+
     def _ws_authorized(ws) -> bool:
         """Same checks for the /ws events socket (HTTP middleware does not see websockets)."""
         if not _host_allowed(ws):
@@ -261,6 +299,15 @@ def create_app(studio=None) -> FastAPI:
 
     from tmi.paths import data_dir as _data_dir
     app.state.v1 = _v1.mount_v1(app, _authorized, _ws_authorized, _data_dir())
+    # One memory store and one approval inbox for this Studio (MASTER_ARCHITECTURE section 5).
+    from tmi import approval_inbox as _inbox
+    from tmi.memory.unified import store_for as _memory_store_for
+    app.state.v1.memory = _memory_store_for(studio.settings.data_dir)
+    _owner_inbox = _inbox.inbox_for(studio)
+    _inbox.wire_owner_gate(_owner_inbox, app.state.v1.approvals)
+    _inbox.wire_routines(_owner_inbox, app.state.v1.routines)
+    _inbox.register_auto_runs(studio)
+    app.state.approval_inbox = _owner_inbox
 
     def agent_or_active(agent_id: str | None) -> dict:
         if agent_id:
@@ -367,7 +414,7 @@ def create_app(studio=None) -> FastAPI:
             job_id = studio.enqueue_chat(agent["id"], text, live_approval="ollama")
             return {"status": "queued", "job_id": job_id, "provider": "ollama"}
         if studio.settings.provider_mode == "live" and not text.startswith("/"):
-            key = "OPENAI_API_KEY" if agent["provider"] == "openai" else "GEMINI_API_KEY"
+            key = prov.CLOUD_KEYS.get(agent["provider"], "GEMINI_API_KEY")
             if not studio.settings.key_set(key):
                 raise HTTPException(400, f"Add {key} in Settings before live chat.")
             note = chat_approval_note(agent, conv_id, text)
@@ -522,8 +569,9 @@ def create_app(studio=None) -> FastAPI:
         if not updates:
             return
         path = env_path()
-        try:
-            write_env_file(path, updates)
+        try:  # MCP_* connector secrets go to the vault (Windows Credential Manager), not .env
+            from tmi.config import save_settings_values
+            save_settings_values(path, updates, studio.settings.vault)
         except (OSError, ValueError) as exc:
             raise HTTPException(400, f"Could not save secret: {type(exc).__name__}")
         studio.settings = load_settings(studio.settings.project_root, env_file=path,
@@ -566,6 +614,11 @@ def create_app(studio=None) -> FastAPI:
         connectors = mcp_client.load(studio.settings)
         if any(c["name"] == rec["name"] for c in connectors):
             raise HTTPException(400, "A connector with this name already exists")
+        if rec["type"] == "stdio" and body.get("approve_command") is not None:
+            try:  # the owner confirmed this exact command line in the add dialog (S4)
+                mcp_client.approve_command(rec, str(body.get("approve_command")))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
         updates = _connector_secrets(rec, body)
         _store_connector_secrets(updates)
         connectors.append(rec)
@@ -587,6 +640,21 @@ def create_app(studio=None) -> FastAPI:
         if body.get("default_policy") in mcp_client.POLICIES:
             rec["default_policy"] = body["default_policy"]
         _store_connector_secrets(_connector_secrets(rec, body))
+        mcp_client.save(studio.settings, connectors)
+        mcp_client.MANAGER.drop(studio.settings.data_dir, name)
+        return _connectors_view()
+
+    @app.post("/api/connectors/{name}/approve-command")
+    def connectors_approve_command(name: str, body: dict = Body(...)):
+        """Owner approves the exact stdio command line (body.command_line must match what is shown)."""
+        connectors = mcp_client.load(studio.settings)
+        rec = next((c for c in connectors if c["name"] == name), None)
+        if rec is None:
+            raise HTTPException(404, "Unknown connector")
+        try:
+            mcp_client.approve_command(rec, str(body.get("command_line") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         mcp_client.save(studio.settings, connectors)
         mcp_client.MANAGER.drop(studio.settings.data_dir, name)
         return _connectors_view()
@@ -851,19 +919,27 @@ def create_app(studio=None) -> FastAPI:
                 "budget_usd": studio.settings.budget_usd, "spent_usd": spent,
                 "remaining_usd": round(studio.settings.budget_usd - spent, 4)}
 
-    @app.post("/api/approvals/{approval_id}/approve")
-    def approve(approval_id: str):
+    def _decide(approval_id: str, decision: str) -> dict:
+        """The one inbox: spend rows grant/deny; mirrored cards run/settle their source's action."""
+        from tmi.approval_inbox import inbox_for
         if not studio.db.get_approval(approval_id):
             raise HTTPException(404, "Unknown approval")
-        studio.gate.grant(approval_id)
-        return _approval_view(studio.db.get_approval(approval_id))
+        try:
+            out = inbox_for(studio).resolve(approval_id, decision)
+        except ValueError as exc:
+            raise HTTPException(409, _clean(studio, str(exc)))
+        view = _approval_view(out["approval"])
+        if out.get("result") is not None:
+            view["result"] = _clean(studio, json.loads(json.dumps(out["result"], default=str)))
+        return view
+
+    @app.post("/api/approvals/{approval_id}/approve")
+    def approve(approval_id: str):
+        return _decide(approval_id, "approve")
 
     @app.post("/api/approvals/{approval_id}/deny")
     def deny(approval_id: str):
-        if not studio.db.get_approval(approval_id):
-            raise HTTPException(404, "Unknown approval")
-        studio.gate.deny(approval_id)
-        return _approval_view(studio.db.get_approval(approval_id))
+        return _decide(approval_id, "deny")
 
     # ---- settings / providers ----------------------------------------
     def env_path() -> Path:
@@ -1361,7 +1437,7 @@ def create_app(studio=None) -> FastAPI:
 
     @app.post("/api/memory")
     def memory_add(body: dict = Body(...)):
-        from tmi.memory_store import MemoryError as MemError
+        from tmi.memory.unified import MemoryRefused as MemError
         try:
             return auto_agent.memory_store_for(studio).add(str(body.get("text") or ""),
                                                            str(body.get("category") or "fact"),
@@ -1370,8 +1446,8 @@ def create_app(studio=None) -> FastAPI:
             raise HTTPException(400, str(exc))
 
     @app.patch("/api/memory/{memory_id}")
-    def memory_update(memory_id: int, body: dict = Body(...)):
-        from tmi.memory_store import MemoryError as MemError
+    def memory_update(memory_id: str, body: dict = Body(...)):
+        from tmi.memory.unified import MemoryRefused as MemError
         try:
             return auto_agent.memory_store_for(studio).update(
                 memory_id, text=body.get("text"), category=body.get("category"),
@@ -1380,7 +1456,7 @@ def create_app(studio=None) -> FastAPI:
             raise HTTPException(400, str(exc))
 
     @app.delete("/api/memory/{memory_id}")
-    def memory_delete(memory_id: int):
+    def memory_delete(memory_id: str):
         return {"ok": auto_agent.memory_store_for(studio).delete(memory_id)}
 
     @app.post("/api/memory/settings")

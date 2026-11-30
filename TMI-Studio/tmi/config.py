@@ -1,4 +1,6 @@
-"""Local settings. Secrets are read from the environment or a chmod-600 .env file."""
+"""Local settings. Secrets (KEY_NAMES and MCP_* connector secrets) live in the OS credential vault
+(Windows Credential Manager via tmi.vault); .env keeps only non-secret settings. Values still found in
+.env are moved into the vault on start (any non-test run; TMI_VAULT_IMPORT=0 opts out)."""
 
 from __future__ import annotations
 
@@ -11,6 +13,9 @@ from tmi.paths import data_dir, project_root
 KEY_NAMES = (
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
     "ELEVENLABS_API_KEY",
     "ELEVENLABS_VOICE_ID",
     "IMAGE_API_KEY",
@@ -45,6 +50,9 @@ MODEL_DEFAULTS = {
 PROVIDER_KEY_NAMES = {
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "xai": "XAI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
     "elevenlabs": "ELEVENLABS_API_KEY",
     "tavily": "TAVILY_API_KEY",
     "serper": "SERPER_API_KEY",
@@ -58,6 +66,14 @@ YOUTUBE_CREDENTIAL_NAMES = (
 )
 
 
+CONNECTOR_SECRET_PREFIX = "MCP_"
+
+
+def is_secret_name(name: str) -> bool:
+    """Provider keys and MCP connector secrets are vault-only."""
+    return name in KEY_NAMES or str(name).startswith(CONNECTOR_SECRET_PREFIX)
+
+
 def settings_env_path(root: Path) -> Path:
     """A stable local .env may be selected by the desktop launcher."""
     override = os.environ.get("TMI_ENV_FILE")
@@ -68,6 +84,9 @@ def settings_env_path(root: Path) -> Path:
 DEFAULT_ESTIMATES = {
     "openai_chat": None,  # computed from the published token rates
     "gemini_chat": 0.05,
+    "anthropic_chat": 0.05,   # per Auto-chat model turn via tmi.llm (no sourced price table yet)
+    "xai_chat": 0.05,
+    "openrouter_chat": 0.05,
     "gemini_image": 0.08,
     "gemini_video": 0.80,
     "eleven_tts": 0.15,
@@ -136,9 +155,8 @@ class Settings:
     ollama_model: str = "qwen2.5:7b"
     ollama_allow_remote: bool = False
     ollama_fallback: bool = True  # use local Ollama when no cloud key or the cloud call fails
-    connector_secrets: dict[str, str] = field(default_factory=dict)  # MCP_* values from .env (connectors)
-    vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES
-    vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES
+    connector_secrets: dict[str, str] = field(default_factory=dict)  # MCP_* values (vault; .env only as fallback)
+    vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES + MCP_*
 
     def key(self, name: str) -> str:
         if name in YOUTUBE_CREDENTIAL_NAMES and "youtube" in self.disabled_providers:
@@ -195,7 +213,11 @@ def load_settings(
         file_values = parse_env_text(Path(env_path).read_text(encoding="utf-8"))
     merged: dict[str, str] = dict(file_values)
     if getattr(vault, "external", False):
-        for name in KEY_NAMES:
+        try:
+            connector_names = [n for n in vault.list_names() if n.startswith(CONNECTOR_SECRET_PREFIX)]
+        except (OSError, NotImplementedError):
+            connector_names = []
+        for name in [*KEY_NAMES, *connector_names]:
             try:
                 stored = vault.get(name)
             except OSError:
@@ -271,12 +293,14 @@ def load_settings(
 
 
 def _auto_import_enabled() -> bool:
-    """Move .env secrets into the vault automatically only for the desktop/frozen app."""
+    """Move .env secrets into the vault automatically (SECURITY_AUDIT S3: source runs too).
+
+    Off under pytest (hermetic tests) and when TMI_VAULT_IMPORT=0."""
     import sys
 
     if "pytest" in sys.modules:
         return False
-    return bool(getattr(sys, "frozen", False)) or os.environ.get("TMI_DESKTOP", "").strip() in ("1", "true", "yes")
+    return os.environ.get("TMI_VAULT_IMPORT", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _strip_env_secrets(env_path: Path, names) -> None:
@@ -300,13 +324,13 @@ def _strip_env_secrets(env_path: Path, names) -> None:
 
 
 def import_env_to_vault(env_path: Path, vault) -> list[str]:
-    """Move secret KEY_NAMES values from .env into the vault and drop them from the file.
+    """Move secret values (KEY_NAMES and MCP_* connector secrets) from .env into the vault and drop them.
     Non-secret settings stay in .env. Returns the moved names (never values)."""
     env_path = Path(env_path)
     if not getattr(vault, "external", False) or not env_path.is_file():
         return []
     values = parse_env_text(env_path.read_text(encoding="utf-8"))
-    present = [name for name in KEY_NAMES if name in values]
+    present = [name for name in values if is_secret_name(name)]
     moved = []
     for name in present:
         if values[name]:
@@ -329,8 +353,8 @@ def save_settings_values(env_path: Path, values: dict[str, str], vault=None) -> 
     for key, value in values.items():
         if not key or "=" in key or "\n" in key or "\r" in key or "\n" in value or "\r" in value:
             raise ValueError("Settings keys and values must each fit on one line")
-    secrets = {k: v for k, v in values.items() if k in KEY_NAMES}
-    plain = {k: v for k, v in values.items() if k not in KEY_NAMES}
+    secrets = {k: v for k, v in values.items() if is_secret_name(k)}
+    plain = {k: v for k, v in values.items() if not is_secret_name(k)}
     for name, value in secrets.items():
         if value:
             vault.set(name, value)
@@ -338,7 +362,8 @@ def save_settings_values(env_path: Path, values: dict[str, str], vault=None) -> 
             vault.delete(name)
     if plain or not env_path.exists():
         write_env_file(env_path, plain)
-    _strip_env_secrets(env_path, list(KEY_NAMES))
+    on_disk = parse_env_text(env_path.read_text(encoding="utf-8")) if env_path.is_file() else {}
+    _strip_env_secrets(env_path, [*KEY_NAMES, *(k for k in on_disk if is_secret_name(k))])
 
 
 def save_secret_value(settings: Settings, name: str, value: str) -> None:
@@ -347,3 +372,8 @@ def save_secret_value(settings: Settings, name: str, value: str) -> None:
     save_settings_values(path, {name: value}, settings.vault)
     if name in KEY_NAMES:
         settings.keys[name] = value
+    elif name.startswith(CONNECTOR_SECRET_PREFIX):
+        if value:
+            settings.connector_secrets[name] = value
+        else:
+            settings.connector_secrets.pop(name, None)

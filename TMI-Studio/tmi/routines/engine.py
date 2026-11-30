@@ -190,6 +190,17 @@ class RoutineEngine:
         self._inflight: set[threading.Thread] = set()
         self._bus_unsub: Callable[[], None] | None = None
         self._event_cache: tuple[float, set[str]] = (-1.0, set())
+        self._approval_listeners: list[Callable[[str, dict], None]] = []  # the one inbox (tmi.approval_inbox)
+
+    def add_approval_listener(self, fn: Callable[[str, dict], None]) -> None:
+        self._approval_listeners.append(fn)
+
+    def _approval_changed(self, item: dict) -> None:
+        for fn in list(self._approval_listeners):
+            try:
+                fn(item.get("status", ""), dict(item))
+            except Exception:  # noqa: BLE001 - observers never break routines
+                pass
 
     # ---------------------------------------------------------------- io ---
     def _load(self, name: str) -> dict:
@@ -570,6 +581,7 @@ class RoutineEngine:
             data = self._approvals()
             data[aid] = item
             self._save_approvals(data)
+        self._approval_changed(item)
         self._notify("approval_waiting", f"Routine '{r['name']}' needs approval",
                      f"{step.get('tool') or step.get('summary') or 'an action'}: {reason}",
                      {"approval_id": aid, "routine_id": r["id"]})
@@ -1035,6 +1047,7 @@ class RoutineEngine:
             data[aid]["result"] = result
             data[aid]["status"] = "done" if result["ok"] else "failed"
             self._save_approvals(data)
+        self._approval_changed(data[aid])
         if r:
             self._record(r["id"], {"run_id": a["run_id"], "at": _iso(self.clock()), "reason": "approved",
                                    "status": data[aid]["status"], "output": result["output"]})
@@ -1048,6 +1061,7 @@ class RoutineEngine:
                 raise RoutineError("no pending approval with that id")
             a.update({"status": "rejected", "decided_by": approver, "decided_at": _iso(self.clock())})
             self._save_approvals(data)
+        self._approval_changed(a)
         return a
 
     # ------------------------------------------------------------ worker ---

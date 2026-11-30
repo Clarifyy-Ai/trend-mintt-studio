@@ -53,6 +53,15 @@ class JournalIn(BaseModel):
     day: str | None = None
 
 
+def _refuse_secret(text: str) -> None:
+    """Owner/agent writes refuse secret-shaped text outright (stored rows are also redacted)."""
+    from tmi.memory_store import secret_reason
+
+    reason = secret_reason(str(text or ""))
+    if reason:
+        raise HTTPException(400, f"refused to store secret: {reason}")
+
+
 def create_router(get_store: Callable[[], MemoryStore] = default_store, prefix: str = "/memory") -> APIRouter:
     r = APIRouter(prefix=prefix, tags=["memory"])
 
@@ -87,6 +96,7 @@ def create_router(get_store: Callable[[], MemoryStore] = default_store, prefix: 
 
     @r.post("/facts")
     def add_fact(body: FactIn):
+        _refuse_secret(body.text)
         try:
             f = get_store().add_fact(body.text, body.category, source=body.source, scope=body.scope, pinned=body.pinned)
         except ValueError as e:
@@ -97,6 +107,8 @@ def create_router(get_store: Callable[[], MemoryStore] = default_store, prefix: 
 
     @r.patch("/facts/{fid}")
     def patch_fact(fid: str, body: FactPatch):
+        if body.text is not None:
+            _refuse_secret(body.text)
         f = get_store().update_fact(fid, **body.model_dump())
         if not f:
             raise HTTPException(404, "not found")

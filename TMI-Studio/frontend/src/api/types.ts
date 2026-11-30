@@ -132,7 +132,8 @@ export interface TimelineDoc { id: string; state: TimelineState; duration: numbe
 export interface TimelineMeta { timelines: TimelineSummary[]; luts: string[]; presets: string[]; transitions: string[]; text_styles: string[]; grades: string[] }
 export type TimelineOp = { op: string; [k: string]: unknown };
 
-export interface MemoryItem { id: number; text: string; category: string; pinned?: boolean; created_at?: string }
+export interface MemoryItem { id: string | number; // string since the one memory store (memory_v2)
+  text: string; category: string; pinned?: boolean; created_at?: string }
 export interface Schedule { id: string; name: string; prompt: string; schedule: string; max_cost_usd?: number; enabled: boolean; next_run?: string | number | null; last_run?: string | number | null }
 export interface Connector { name: string; type: string; enabled?: boolean; command?: string; args?: string[]; url?: string; env?: { var: string; key: string; set: boolean }[]; token?: { key: string; set: boolean } | null }
 

@@ -414,32 +414,31 @@ HIGH_LEVEL_PERMISSIONS = {
 
 
 # ---------------------------------------------------------------- v0.6 tools: memory, vision, schedules, desktop
-_MEMORY_STORES: dict[str, object] = {}
-_MEMORY_LOCK = threading.Lock()
-
-
 def memory_store_for(studio):
-    """One MemoryStore per data dir (<data_dir>/memory.db)."""
-    from tmi.memory_store import MemoryStore
+    """The one memory store (<data_dir>/memory/memory_v2.db) behind the legacy owner API shape."""
+    from tmi.memory.unified import OwnerMemory, store_for
 
-    path = str(Path(studio.settings.data_dir) / "memory.db")
-    with _MEMORY_LOCK:
-        if path not in _MEMORY_STORES:
-            _MEMORY_STORES[path] = MemoryStore(path)
-        return _MEMORY_STORES[path]
+    return OwnerMemory(store_for(studio.settings.data_dir))
 
 
 def memory_enabled(studio) -> bool:
+    from tmi.memory.unified import store_for
     from tmi.tools.code_assist import read_json
 
     data = read_json(Path(studio.settings.data_dir) / "memory_settings.json", None)
-    return not isinstance(data, dict) or bool(data.get("enabled", True))
+    legacy_on = not isinstance(data, dict) or bool(data.get("enabled", True))
+    try:
+        return legacy_on and store_for(studio.settings.data_dir).enabled
+    except Exception:  # noqa: BLE001
+        return legacy_on
 
 
 def set_memory_enabled(studio, enabled: bool) -> None:
+    from tmi.memory.unified import store_for
     from tmi.tools.code_assist import atomic_write_json
 
     atomic_write_json(Path(studio.settings.data_dir) / "memory_settings.json", {"enabled": bool(enabled)})
+    store_for(studio.settings.data_dir).set_enabled(bool(enabled))  # one switch for /api/memory and /api/v1/memory
 
 
 def _tool_ctx(studio, run=None) -> dict:
@@ -450,7 +449,7 @@ def _tool_ctx(studio, run=None) -> dict:
 
 
 def _t_memory_add(studio, run, args):
-    from tmi.memory_store import MemoryError as MemError
+    from tmi.memory.unified import MemoryRefused as MemError
 
     if not memory_enabled(studio):
         return {"error": "Memory is turned off in Settings > Memory."}
@@ -657,7 +656,16 @@ def _mcp_handler(connector: str, tool: str):
             return {"error": f"Tool {tool} is turned off for {connector}"}
         action = {"do": "mcp_call", "connector": connector, "tool": tool, "arguments": args}
         if pol == "auto":
-            return mcp_client.call(studio.settings, connector, tool, args)
+            # S4: "auto" never bypasses the safety policy; anything but "allow" falls back to a card.
+            from tmi.safety.policy import PolicyEngine, ToolCall as PolicyCall
+            engine = PolicyEngine.for_studio(studio, secrets=studio.settings.secret_values())
+            decision = engine.evaluate(PolicyCall(f"mcp.{connector}.{tool}", args),
+                                       {"bot_id": run.get("agent_id", ""), "run_id": run.get("id", "")})
+            if decision.decision == "deny":
+                reasons = "; ".join(decision.risk.get("reasons") or []) or "policy"
+                return {"error": f"Blocked by safety policy: {reasons}. Do not retry."}
+            if decision.decision == "allow" and mcp_client.auto_allowed(rec, tool):
+                return mcp_client.call(studio.settings, connector, tool, args)
         return {"__pause__": {"kind": "confirm", "title": f"Allow connector {connector} to run {tool}?",
                               "connector": connector, "mcp_tool": tool, "detail": _mask_args(studio, args),
                               "action": action}}
@@ -698,7 +706,8 @@ def tools_for(agent: dict, run: dict | None = None, studio=None) -> list:
     names = {t.name for t in out}
     out += [t for t in agent_runtime.available_tools(agent) if t.name not in names]
     names = {t.name for t in out}
-    extra = EXTRA_TOOLS + (DESKTOP_TOOLS if desktop_available() else [])
+    # Desktop control needs an explicit per-agent "desktop" grant (SECURITY_AUDIT S5), like terminal/browser/mcp.
+    extra = EXTRA_TOOLS + (DESKTOP_TOOLS if "desktop" in grants and desktop_available() else [])
     out += [t for t in extra if t.name not in names]
     if studio is not None and "mcp" in grants:
         names = {t.name for t in out}
@@ -882,37 +891,34 @@ def _preflight_block(studio, run, text: str) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------- engine selection (v1 legacy loop, v2 AgentRuntime)
+# ---------------------------------------------------------------- one engine: tmi.agent.runtime.AgentRuntime
+# The legacy v1 loop (_advance_v1/_resolve_v1/_run_call/_feed) was removed (SECURITY_AUDIT S1): every Auto
+# run now goes through the safety PolicyEngine and has its tool results fenced as untrusted output.
 def start_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
-    """Create a run (history-capped, redacted transcript) and record the user's message."""
-    run = _start_run_v1(studio, agent, conv_id, text, chat_approval)
+    """Create a run (history-capped, redacted transcript), record the user's message, adopt it into v2."""
     from tmi.agent import studio as v2
-    if v2.engine(studio) == "v2":
-        v2.adopt(studio, run)
-    return run
+
+    run = _create_run(studio, agent, conv_id, text, chat_approval)
+    return v2.adopt(studio, run)
 
 
 def advance(studio, run_id: str) -> dict:
     """Run the loop until a final answer or a pause. Safe to call from a job."""
+    from tmi.agent import studio as v2
+
     bind(studio)
-    run = RUNS.get(run_id)
-    if run is not None and run.get("engine") == "v2":
-        from tmi.agent import studio as v2
-        return v2.advance(studio, run_id)
-    return _advance_v1(studio, run_id)
+    return v2.advance(studio, run_id)
 
 
 def resolve(studio, run_id: str, decision: str, value: str | None = None) -> dict:
     """Owner approves or denies the pending step. Returns the run view; caller then calls advance()."""
+    from tmi.agent import studio as v2
+
     bind(studio)
-    run = RUNS.get(run_id)
-    if run is not None and run.get("engine") == "v2":
-        from tmi.agent import studio as v2
-        return v2.resolve(studio, run_id, decision, value)
-    return _resolve_v1(studio, run_id, decision, value)
+    return v2.resolve(studio, run_id, decision, value)
 
 
-def _start_run_v1(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
+def _create_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str = "") -> dict:
     from tmi import providers as prov
 
     with studio.db.message_scope(conv_id):
@@ -925,19 +931,19 @@ def _start_run_v1(studio, agent: dict, conv_id: str, text: str, chat_approval: s
         system += f"\nActive project: {project}."
     memory_saved: list[str] = []
     if memory_enabled(studio):
+        # Explicit "remember that ..." requests are saved into the one memory store. The context block
+        # itself is injected by tmi.agent.studio.adopt (same store), so it is not added here.
         try:
-            from tmi.memory_store import MemoryError as MemError, extract_candidates
+            from tmi.memory.unified import MemoryRefused
+            from tmi.memory_store import extract_candidates
 
             store = memory_store_for(studio)
-            block = store.context_block(text)
-            if block:
-                system = block + "\n\n" + system
             for cand in extract_candidates(text):
                 try:
                     row = store.add(cand["text"], cand["category"], source_conversation=conv_id)
                     if not row.get("duplicate"):
                         memory_saved.append(row["text"])
-                except MemError:
+                except MemoryRefused:
                     pass
         except Exception:  # noqa: BLE001 - memory must never break chat
             pass
@@ -1028,9 +1034,14 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
             run["tokens"].append({"turn": turn, "text": safe})
 
     def call(provider):
+        from tmi.llm import gateway
         try:
-            result = _provider_step(studio, agent, _render(run["transcript"], provider), tools, final=final,
-                                    provider=provider, on_token=on_token)
+            if gateway.is_router_provider(provider):  # Anthropic / xAI / OpenRouter via tmi.llm
+                result = gateway.router_step(studio, agent, run["transcript"], tools, final=final,
+                                             provider=provider, on_token=on_token)
+            else:
+                result = _provider_step(studio, agent, _render(run["transcript"], provider), tools, final=final,
+                                        provider=provider, on_token=on_token)
         finally:
             tail = redactor.flush()
             if tail:
@@ -1040,10 +1051,13 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
     if run["provider"] == "ollama":
         return studio.gate.run_free(provider="ollama", operation="chat", call=lambda: call("ollama"))
     provider = run["provider"]
+    from tmi.llm import gateway
     if provider == "openai":
         size = json.dumps(run["transcript"]) + json.dumps([t.schema() for t in tools])
         floor = 0.0002 if agent["model"] == "gpt-6-luna" else 0.02
         estimate = max(floor, openai_estimate_usd(rough_tokens(size), 400, agent["model"]))
+    elif gateway.is_router_provider(provider):
+        estimate = gateway.turn_estimate_usd(studio.settings, provider, agent["model"], len(json.dumps(run["transcript"])))
     else:
         estimate = 0.05
     try:
@@ -1052,45 +1066,21 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
                                          run_id=run["id"],
                                          call=lambda: call(provider))
     except Exception as exc:  # noqa: BLE001
-        reason = prov.fallback_reason(exc)
+        reason = gateway.fallback_reason(exc) if gateway.is_router_provider(provider) else prov.fallback_reason(exc)
         if emitted or not reason or not prov.fallback_enabled(studio.settings):
             raise  # mid-stream failures are surfaced (partial text kept), never silently replaced
         run["provider"] = "ollama"
         run["notice"] = prov.fallback_notice(provider, reason)
         return studio.gate.run_free(provider="ollama", operation="chat", call=lambda: call("ollama"))
     usage = result.get("usage") or {}
-    if provider == "openai" and "prompt_tokens" in usage:
+    if gateway.is_router_provider(provider) and result.get("actual_usd") is not None:
+        run["used_usd"] += float(result["actual_usd"])
+    elif provider == "openai" and "prompt_tokens" in usage:
         run["used_usd"] += openai_estimate_usd(int(usage["prompt_tokens"]),
                                                int(usage.get("completion_tokens", 0)), agent["model"])
     else:
         run["used_usd"] += estimate
     return result
-
-
-def _feed(studio, run, call: dict, result: dict) -> None:
-    """Record a tool result: truncated + redacted for the model, short for the UI."""
-    ui = result.pop("__ui__", None)
-    new_media = []
-    for p in list(result.get("paths") or []) + ([result["path"]] if isinstance(result.get("path"), str) else []):
-        url = _media_url(studio, p)
-        if url and url not in run["media"] and Path(url).suffix.lower() in MEDIA_SUFFIXES:
-            run["media"].append(url)
-            new_media.append(url)
-    text = _clip(_clean(studio, json.dumps(result, ensure_ascii=False, default=str)),
-                 run.get("result_limit", RESULT_LIMIT))
-    run["transcript"].append({"role": "tool", "id": call["id"], "name": call["name"], "content": text})
-    step = run["steps"][-1] if run["steps"] and run["steps"][-1]["call_id"] == call["id"] else None
-    summary = result.get("error") or result.get("status") or result.get("message") or "done"
-    if step is None:
-        step = {"call_id": call["id"], "name": call["name"], "args": ""}
-        run["steps"].append(step)
-    step.update(status="error" if result.get("error") else "done", result=_clean(studio, _short(summary, 200)))
-    if ui:
-        step["ui"] = _clean_obj(studio, ui)
-    if new_media:
-        step["media"] = new_media
-    _verify(studio, run, call, result)
-    _persist(run, studio)
 
 
 def _clean_obj(studio, value):
@@ -1101,59 +1091,6 @@ def _clean_obj(studio, value):
     if isinstance(value, list):
         return [_clean_obj(studio, v) for v in value]
     return value
-
-
-def _run_call(studio, run, call: dict, tools: list) -> bool:
-    """Execute one call. Returns True when the run paused for the owner."""
-    from tmi import agent_runtime
-
-    by_name = {t.name: t for t in tools}
-    run["steps"].append({"call_id": call["id"], "name": call["name"],
-                         "args": _clean(studio, _short(call["arguments"] or {})), "status": "running", "result": ""})
-    tool = by_name.get(call["name"])
-    _task(studio, run, "VALIDATING", plan={"tool": call["name"],
-                                           "args": _clean(studio, _short(call["arguments"] or {}))})
-    args = call["arguments"] if isinstance(call["arguments"], dict) else None
-    if tool is None or args is None:
-        _feed(studio, run, call, {"error": f"Unknown tool or bad arguments: {call['name']}"})
-        return False
-    if isinstance(tool, AutoTool):
-        unknown = set() if getattr(tool, "mcp", False) else set(args) - set(tool.properties)
-        if unknown or any(k not in args for k in tool.required):
-            _feed(studio, run, call, {"error": f"Bad arguments for {tool.name}: unknown {sorted(unknown)} "
-                                               f"or missing {tool.required}"})
-            return False
-        blocked = _capability_block(studio, tool)
-        if blocked:
-            _feed(studio, run, call, {"error": "Can't do this yet: " + blocked})
-            return False
-        _task(studio, run, "EXECUTING")
-        try:
-            result = tool.handler(studio, run, args)
-        except Exception as exc:  # noqa: BLE001
-            result = {"error": f"{type(exc).__name__}: {exc}"}
-    else:
-        agent = studio.db.get_agent(run["agent_id"])
-        _task(studio, run, "EXECUTING")
-        with studio.db.message_scope(run["conv_id"]):
-            result = agent_runtime.dispatch(studio, agent, call["name"], args)
-    if isinstance(result, dict) and "__pause__" in result:
-        pause = dict(result["__pause__"], call=call, tool=call["name"])
-        if pause["kind"] == "spend":
-            row = studio.db.get_approval(pause["approval_id"])
-            pause["approval"] = {k: row[k] for k in ("id", "provider", "operation", "amount_usd", "note", "status")}
-            pause["approval"]["amount_inr"] = round(float(row["amount_usd"] or 0) * studio.settings.inr_per_usd, 2)
-        if pause.get("detail"):
-            pause["detail"] = _clean(studio, pause["detail"][:20000])
-        run["pending"] = pause
-        run["status"] = "awaiting_approval"
-        run["steps"][-1]["status"] = "awaiting_approval"
-        _task(studio, run, "WAITING_FOR_APPROVAL", approvals={"tool": call["name"], "kind": pause["kind"],
-                                                              "id": pause.get("approval_id", ""), "status": "pending"})
-        _persist(run, studio)
-        return True
-    _feed(studio, run, call, result if isinstance(result, dict) else {"result": result})
-    return False
 
 
 def _finish(studio, run, text: str) -> None:
@@ -1200,6 +1137,9 @@ def cancel(studio, run_id: str) -> dict:
                     row = studio.db.get_approval(pending["approval_id"])
                     if row and row["status"] == "pending":
                         studio.gate.deny(row["id"])
+                if pending:
+                    from tmi.approval_inbox import settle_run_pause
+                    settle_run_pause(studio, run, pending, False)
                 run["pending"] = None
                 run["final"] = _clean(studio, _partial(run))
                 with studio.db.message_scope(run["conv_id"]):
@@ -1246,6 +1186,9 @@ def _settle_cancelled(studio, run) -> None:
         studio.db.add_message(run["agent_id"], "assistant", (run["final"] + "\n\n" if run["final"] else "")
                               + "[Stopped by owner]", mock=False)
     _consume_chat_approval(studio, run)
+    if run.get("pending"):
+        from tmi.approval_inbox import settle_run_pause
+        settle_run_pause(studio, run, run["pending"], False)
     run["pending"] = None
     run["status"] = "cancelled"
     _task(studio, run, "CANCELLED", note="stopped by owner")
@@ -1262,120 +1205,6 @@ def _settle_error(studio, run, exc) -> None:
         studio.db.add_message(run["agent_id"], "assistant", stored, mock=False)
     _task(studio, run, "FAILED", errors={"tool": "model", "error": run["error"][:300]})
     _persist(run, studio)
-
-
-def _advance_v1(studio, run_id: str) -> dict:
-    from tmi.streaming import RunCancelled
-
-    run = RUNS.get(run_id)
-    if run is None:
-        raise ValueError("Unknown or expired run")
-    with _LOCKS[run_id]:
-        if run["status"] != "running":
-            return view(run)
-        if _preflight_gate(studio, run):  # answered without any model call (zero tokens)
-            return view(run)
-        agent = studio.db.get_agent(run["agent_id"])
-        tools = tools_for(agent, run, studio)
-        max_turns = run.get("max_turns", MAX_MODEL_TURNS)
-        try:
-            while True:
-                if run.get("cancel"):
-                    raise RunCancelled()
-                while run["queue"]:
-                    call = run["queue"].pop(0)
-                    if _run_call(studio, run, call, tools):
-                        return view(run)
-                if run["turns"] >= max_turns:
-                    _finish(studio, run, "I stopped after the maximum number of steps.")
-                    return view(run)
-                final = run["turns"] == max_turns - 1
-                if run.get("mode") == "code":
-                    from tmi import code_workspace
-                    code_workspace.compact_transcript(run)
-                    if run.get("tests_passed"):
-                        final = True  # tests pass: only a short summary is left
-                    elif run.get("test_runs", 0) >= run.get("max_iterations", 99):
-                        _finish(studio, run, f"Stopped after {run['test_runs']} test iterations; tests are "
-                                             "still failing. See the last test output in the steps.")
-                        return view(run)
-                _task(studio, run, "PLANNING")
-                try:
-                    response = _model_turn(studio, run, tools, final)
-                except Exception as exc:  # noqa: BLE001
-                    if "cap is used up" in str(exc) and run["steps"]:
-                        _finish(studio, run, "The approved chat budget is used up; send another message to continue.")
-                        return view(run)
-                    raise
-                run["turns"] += 1
-                calls = response.get("calls") or []
-                if not calls or final:
-                    _finish(studio, run, response.get("text") or "")
-                    return view(run)
-                calls = calls[:MAX_CALLS_PER_TURN]
-                for i, c in enumerate(calls):
-                    c["id"] = c.get("id") or f"c{run['turns']}_{i}"
-                run["transcript"].append({"role": "calls", "text": response.get("text") or "", "calls": calls})
-                run["queue"] = list(calls)
-                _persist(run, studio)
-        except RunCancelled:
-            _settle_cancelled(studio, run)
-            return view(run)
-        except Exception as exc:  # noqa: BLE001
-            _settle_error(studio, run, exc)
-            return view(run)
-
-
-def _resolve_v1(studio, run_id: str, decision: str, value: str | None = None) -> dict:
-    run = RUNS.get(run_id)
-    if run is None:
-        raise ValueError("Unknown or expired run")
-    with _LOCKS[run_id]:
-        pending = run.get("pending")
-        if run["status"] != "awaiting_approval" or not pending:
-            raise ValueError("Nothing is waiting for approval")
-        call = pending["call"]
-        approved = decision == "approve"
-        if pending["kind"] == "secret":
-            if approved:
-                save_secret(studio, pending["key_name"], value or "")  # ValueError -> 400, run stays paused
-            run["pending"] = None
-            run["status"] = "running"
-            run["steps"][-1]["status"] = "done" if approved else "denied"
-            _feed(studio, run, call, {"result": f"{pending['key_name']} saved locally. Retry the step that needed it."}
-                  if approved else {"error": "The owner skipped adding this key. Do not ask again this run."})
-            _persist(run, studio)
-            return view(run)
-        if pending["kind"] == "spend":
-            row = studio.db.get_approval(pending["approval_id"])
-            if approved and row["status"] == "pending":
-                studio.gate.grant(row["id"])
-            elif not approved and row["status"] == "pending":
-                studio.gate.deny(row["id"])
-            approved = studio.db.get_approval(row["id"])["status"] == "granted"
-        run["pending"] = None
-        run["status"] = "running"
-        _task(studio, run, None, approvals={"tool": call["name"], "kind": pending["kind"],
-                                            "id": pending.get("approval_id", ""),
-                                            "status": "approved" if approved else "denied"})
-        if not approved:
-            if pending["kind"] == "edit":
-                from tmi import code_workspace
-                try:
-                    code_workspace._run_workspace(run).reject(pending["edit_id"])
-                except Exception:  # noqa: BLE001
-                    pass
-            _feed(studio, run, call, {"error": "The owner denied this step. Do not retry it."})
-            run["steps"][-1]["status"] = "denied"
-            _persist(run, studio)
-            return view(run)
-        _task(studio, run, "EXECUTING")
-        try:
-            result = _execute_action(studio, run, pending["action"], pending.get("approval_id", ""))
-        except Exception as exc:  # noqa: BLE001
-            result = {"error": f"{type(exc).__name__}: {exc}"}
-        _feed(studio, run, call, result if isinstance(result, dict) else {"result": result})
-        return view(run)
 
 
 def sync_external(studio, run_id: str) -> str | None:

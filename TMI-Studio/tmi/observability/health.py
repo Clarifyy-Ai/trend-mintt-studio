@@ -255,12 +255,15 @@ def queue_probe(v1_worker=None, v1_jobs=None, studio_jobs=None) -> Probe:
     def probe() -> dict:
         out: dict = {}
         degraded = []
+        out["job_system"] = "tmi.jobs.JobRunner (studio.db: interactive + production lanes)"
         if v1_worker is not None:
             threads = getattr(v1_worker, "_threads", [])
             handlers = sorted(getattr(v1_worker, "handlers", {}) or {})
-            out["v1_worker"] = {"threads_alive": sum(1 for t in threads if t.is_alive()), "handlers": handlers}
+            alive = sum(1 for t in threads if t.is_alive())
+            out["v1_worker"] = {"threads_alive": alive, "handlers": handlers, "started": bool(threads)}
             if not handlers:
-                out["v1_worker"]["note"] = "no job handlers registered"
+                out["v1_worker"]["note"] = ("not started: tmi.queue has no handlers; all jobs run on "
+                                            "tmi.jobs.JobRunner")
         if v1_jobs is not None:
             try:
                 jobs = v1_jobs.list()

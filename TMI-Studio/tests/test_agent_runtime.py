@@ -7,6 +7,12 @@ from tmi.agent_runtime import dispatch
 from tmi.studio import Studio
 
 
+def _unfence(content: str) -> dict:
+    """Classic chat fences tool output as untrusted data (SECURITY_AUDIT S1)."""
+    assert content.startswith("<untrusted_tool_output>\n") and content.endswith("\n</untrusted_tool_output>")
+    return json.loads(content.split("\n", 1)[1].rsplit("\n", 1)[0])
+
+
 def _approved(studio, amount=0.15):
     row = studio.gate.request_spend(provider="openai", operation="chat", amount_usd=amount)
     studio.gate.grant(row["id"])
@@ -29,7 +35,7 @@ def test_openai_tool_call_creates_project_then_returns_real_result(tmp_path):
         else:
             assert request["tool_choice"] == "none"
             assert request["messages"][-1]["role"] == "tool"
-            assert json.loads(request["messages"][-1]["content"])["created"] is True
+            assert _unfence(request["messages"][-1]["content"])["created"] is True
             message = {"role": "assistant", "content": "Created Bermuda project. Research needs review."}
         return HttpResponse(200, {}, json.dumps({"choices": [{"message": message}],
                                                   "usage": {"prompt_tokens": 100,
@@ -92,7 +98,7 @@ def test_gemini_function_call_uses_same_local_registry(tmp_path):
             part = {"functionCall": {"name": "create_project", "args": {
                 "project_id": "gemini_project", "topic": "A science story"}}}
         else:
-            assert request["contents"][-1]["parts"][0]["functionResponse"]["response"]["created"]
+            assert _unfence(request["contents"][-1]["parts"][0]["functionResponse"]["response"]["result"])["created"]
             part = {"text": "The science project was created."}
         return HttpResponse(200, {}, json.dumps({"candidates": [{"content": {
             "parts": [part]}}]}).encode())

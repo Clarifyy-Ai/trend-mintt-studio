@@ -265,8 +265,8 @@ export const api = {
   memory: {
     list: (q = "") => request<{ enabled: boolean; memories: MemoryItem[] }>(`/api/memory${q ? `?q=${enc(q)}` : ""}`),
     add: (text: string, category = "fact") => request<MemoryItem>("/api/memory", { method: "POST", body: { text, category } }),
-    update: (id: number, patch: Partial<Pick<MemoryItem, "text" | "category" | "pinned">>) => request<MemoryItem>(`/api/memory/${id}`, { method: "PATCH", body: patch }),
-    remove: (id: number) => request<{ ok: boolean }>(`/api/memory/${id}`, { method: "DELETE" }),
+    update: (id: string | number, patch: Partial<Pick<MemoryItem, "text" | "category" | "pinned">>) => request<MemoryItem>(`/api/memory/${id}`, { method: "PATCH", body: patch }),
+    remove: (id: string | number) => request<{ ok: boolean }>(`/api/memory/${id}`, { method: "DELETE" }),
     setEnabled: (enabled: boolean) => request<{ enabled: boolean }>("/api/memory/settings", { method: "POST", body: { enabled } }),
   },
   routines: {

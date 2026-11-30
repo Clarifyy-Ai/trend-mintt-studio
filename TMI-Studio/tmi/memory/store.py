@@ -178,10 +178,10 @@ class MemoryStore:
                 "scope": r["scope"], "source": r["source"], "created": r["created"], "updated": r["updated"]}
 
     def add_fact(self, text: str, category: str = "fact", *, source: str | None = None,
-                 scope: str = "owner", pinned: bool = False) -> dict | None:
+                 scope: str = "owner", pinned: bool = False, force: bool = False) -> dict | None:
         """Store a fact (redacted). Dedupes by normalized text within a scope and records provenance.
-        Returns None when memory is switched off."""
-        if not self.enabled:
+        Returns None when memory is switched off, unless ``force`` (an explicit owner add or migration)."""
+        if not self.enabled and not force:
             return None
         clean = redact_secrets(str(text or "").strip())
         if len(clean) < 2:
@@ -292,7 +292,10 @@ class MemoryStore:
         if not self.enabled:
             return ""
         lines = [f"- {k}: {v}" for k, v in self.get_profile().items()]
-        lines += [f"- {f['text']}" for f in self.recall(query, **kw)]
+        pinned = [f for f in self.list_facts(limit=50) if f["pinned"]]
+        seen = {f["id"] for f in pinned}
+        lines += [f"- {f['text']}" for f in pinned]
+        lines += [f"- {f['text']}" for f in self.recall(query, **kw) if f["id"] not in seen]
         return ("Known about the user:\n" + "\n".join(lines)) if lines else ""
 
     # ------------------------------------------------------------- journal ---
