@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TMI Overlay</title>
+<link rel="stylesheet" href="/static/overlay.css">
+</head>
+<body>
+<div id="app" class="ov" data-mode="expanded">
+  <header class="ov-head pywebview-drag-region">
+    <span class="ov-dot" aria-hidden="true"></span>
+    <button id="chip" class="ov-chip" title="The app TMI is looking at (click to refresh)">Looking for the active app…</button>
+    <span class="ov-spacer pywebview-drag-region"></span>
+    <button id="btnCompact" class="ov-icon" title="Compact / expand" aria-label="Compact or expand">▭</button>
+    <button id="btnClose" class="ov-icon" title="Hide (Esc) — focus goes back to your app" aria-label="Hide overlay">✕</button>
+  </header>
+
+  <div id="acting" class="ov-acting" hidden role="alert">
+    <div class="ov-acting-text"><strong>AI is controlling your computer</strong><span id="actingWhat"></span></div>
+    <button id="btnStopActing" class="ov-stop">STOP</button>
+  </div>
+
+  <main id="feed" class="ov-feed" aria-live="polite"></main>
+  <section id="approvals" class="ov-approvals"></section>
+
+  <div class="ov-tools">
+    <button id="btnRead" title="Read this app now (UI Automation + OCR)">Read screen</button>
+    <button id="btnShot" title="Attach a screenshot of this window">📷</button>
+    <button id="btnRegion" title="Select a region of the screen">⬚</button>
+    <span id="attach" class="ov-attach" hidden></span>
+  </div>
+
+  <form id="form" class="ov-input">
+    <div class="ov-modes" role="radiogroup" aria-label="What should TMI do">
+      <label><input type="radio" name="mode" value="ask"><span>Ask about screen</span></label>
+      <label><input type="radio" name="mode" value="do" checked><span>Do it on screen</span></label>
+      <label><input type="radio" name="mode" value="task"><span>Full task</span></label>
+    </div>
+    <div class="ov-row">
+      <textarea id="text" rows="2" placeholder="e.g. “mix the two songs”, “sum column B”, “what does this error mean?”"></textarea>
+      <button type="button" id="btnMic" class="ov-mic" title="Talk (hold the push-to-talk hotkey, or click)" aria-label="Microphone">🎤</button>
+      <button type="submit" id="btnSend" class="ov-send">Go</button>
+    </div>
+  </form>
+
+  <footer class="ov-foot">
+    <label class="ov-toggle" title="Routine, reversible steps in this app run without asking. Sending, deleting, paying, publishing and security changes always ask.">
+      <input type="checkbox" id="grant"><span id="grantLabel">Allow routine steps in this app</span>
+    </label>
+    <label class="ov-toggle" title="Pause all screen reading and control"><input type="checkbox" id="pause"><span>Pause</span></label>
+    <button id="btnStopAll" class="ov-stopall" title="Stop everything TMI is doing on the computer">Stop all</button>
+  </footer>
+</div>
+
+<div id="region" class="rg" hidden>
+  <img id="rgImg" alt="">
+  <div id="rgBox" class="rg-box" hidden></div>
+  <div class="rg-help">Drag to select a region · Enter = use it · Esc = cancel</div>
+</div>
+<script src="/static/overlay.js"></script>
+</body>
+</html>

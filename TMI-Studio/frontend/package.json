@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && node scripts/normalize-eol.mjs ../tmi/web/dist/index.html",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "preview": "vite preview"

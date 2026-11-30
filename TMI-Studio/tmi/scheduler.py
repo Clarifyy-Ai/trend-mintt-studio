@@ -1,4 +1,9 @@
-"""Scheduled tasks ("every morning 8am summarize my WhatsApp").
+"""Scheduled tasks ("every morning 8am summarize my WhatsApp") - the legacy /api/schedules API.
+
+Consolidation: schedules tick on the shared routines background worker (tmi.routines.worker),
+the same thread as tmi.routines.RoutineEngine, and run through the same agent entry point
+(tmi.auto_agent.run_scheduled) as routine runs. New automation should use routines
+(/api/v1/routines), which add event/webhook/file triggers, conditions, retries and idempotency.
 
 Schedules live in <data_dir>/schedules.json (atomic writes). A Scheduler thread
 ticks every 30s and calls run_callback(schedule) when one is due. Times are naive
@@ -13,6 +18,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -264,28 +270,41 @@ class Scheduler:
         self._active_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._worker = None
+        self._job: str | None = None
+        self._runs: set[threading.Thread] = set()
 
     # lifecycle
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        """Catch up missed runs, then tick on the shared routines background worker
+        (tmi.routines.worker): one clock thread for schedules and routines alike."""
+        if self._job:
             return
         self.catch_up()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="tmi-scheduler", daemon=True)
-        self._thread.start()
+        from tmi.routines.worker import default_worker
+        self._worker = self._worker or default_worker()
+        self._job = f"scheduler:{id(self)}"
+        self._worker.register(self._job, self._safe_tick, self.tick_seconds)
+        self._thread = self._worker._thread
 
     def stop(self, timeout: float = 5) -> None:
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout)
+        if self._job and self._worker is not None:
+            self._worker.unregister(self._job)
+        self._job = None
         self._thread = None
+        deadline = time.monotonic() + timeout
+        for t in list(self._runs):
+            t.join(max(0.0, deadline - time.monotonic()))
 
-    def _loop(self) -> None:
-        while not self._stop.wait(self.tick_seconds):
-            try:
-                self.tick()
-            except Exception:  # keep ticking
-                pass
+    def _safe_tick(self) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            self.tick()
+        except Exception:  # keep ticking
+            pass
 
     # core
     def catch_up(self) -> list[str]:
@@ -333,7 +352,9 @@ class Scheduler:
         self.store.set_running(s["id"], True)
         job = dict(s, missed=missed, require_confirm_irreversible=True)
         if self.threaded_runs:
-            threading.Thread(target=self._execute, args=(job,), daemon=True).start()
+            t = threading.Thread(target=self._execute, args=(job,), daemon=True)
+            self._runs.add(t)
+            t.start()
         else:
             self._execute(job)
         return True
@@ -360,6 +381,7 @@ class Scheduler:
         finally:
             with self._active_lock:
                 self._active.discard(sid)
+            self._runs.discard(threading.current_thread())
 
 
 # ------------------------------------------------------------------ tools ----

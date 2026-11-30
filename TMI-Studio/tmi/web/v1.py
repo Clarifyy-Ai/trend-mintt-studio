@@ -80,7 +80,10 @@ def build_services(data_dir) -> Services:
     notifications = NotificationCenter(data_dir / "notifications",
                                        on_created=lambda n: publish("notification.created", n))
     library = Library(data_dir / "library", on_added=lambda item: publish("library.file_added", item))
-    routines = RoutineEngine(data_dir / "routines",
+    # The one routines engine. Its runner starts real agent/orchestrator jobs once the Studio is
+    # bound at startup (tmi.routines.runner.bind_studio via tmi.observability.health_api).
+    from tmi.routines.runner import default_runner
+    routines = RoutineEngine(data_dir / "routines", runner=default_runner(),
                              notifier=lambda ev, title, body, data: notifications.notify(ev, title, body, data=data))
     return Services(
         bus=bus, jobs=jobs, worker=worker, approvals=approvals,

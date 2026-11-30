@@ -94,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="Open in the default browser instead of a window")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--headless", action="store_true", help="Serve only; open no window or browser (testing)")
+    parser.add_argument("--background", action="store_true", help="Start hidden in the tray (start with Windows)")
     args = parser.parse_args(argv)
     server, thread, url = start_server(args.port or free_port())
     webview = None
@@ -115,9 +116,14 @@ def main(argv: list[str] | None = None) -> int:
             webview = None
     if webview is not None:
         window = webview.create_window("Trend Mintt Studio", url, width=1360, height=880, min_size=(420, 560),
-                                       background_color="#0b0f0d")
+                                       background_color="#0b0f0d", hidden=bool(args.background))
         try:
             window.events.loaded += lambda: allow_local_microphone(window, url.split("?", 1)[0])
+        except Exception:  # noqa: BLE001
+            pass
+        try:  # Module 32: global hotkey, tray and the floating overlay over any app (Windows)
+            from tmi.desktop_operator.desktop import attach as attach_operator
+            attach_operator(webview, window, server.config.app, url.split("?", 1)[0])
         except Exception:  # noqa: BLE001
             pass
         webview.start()

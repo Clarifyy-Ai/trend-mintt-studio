@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .engine import RoutineEngine, RoutineError, default_engine
 
@@ -18,6 +18,14 @@ class RoutineIn(BaseModel):
     missed_policy: str = "skip"
     overlap: str = "skip"
     enabled: bool = True
+    condition: str | None = None
+    retries: int = 0
+    retry_backoff_seconds: float = 5.0
+    timeout_seconds: float = 1800.0
+    rate_limit: dict | None = None
+    validate_: dict | None = Field(default=None, alias="validate")
+
+    model_config = {"populate_by_name": True}
 
 
 class RoutinePatch(BaseModel):
@@ -28,6 +36,14 @@ class RoutinePatch(BaseModel):
     missed_policy: str | None = None
     overlap: str | None = None
     enabled: bool | None = None
+    condition: str | None = None
+    retries: int | None = None
+    retry_backoff_seconds: float | None = None
+    timeout_seconds: float | None = None
+    rate_limit: dict | None = None
+    validate_: dict | None = Field(default=None, alias="validate")
+
+    model_config = {"populate_by_name": True}
 
 
 class PreviewIn(BaseModel):
@@ -37,6 +53,12 @@ class PreviewIn(BaseModel):
 
 class EventIn(BaseModel):
     event: str
+    payload: dict = {}
+    idempotency_key: str | None = None
+
+
+class ConditionIn(BaseModel):
+    condition: str
     payload: dict = {}
 
 
@@ -55,7 +77,11 @@ def create_router(get_engine: Callable[[], RoutineEngine] = default_engine, pref
     def create(body: RoutineIn):
         try:
             return get_engine().create(body.name, body.trigger, body.action, budget_inr=body.budget_inr,
-                                       missed_policy=body.missed_policy, overlap=body.overlap, enabled=body.enabled)
+                                       missed_policy=body.missed_policy, overlap=body.overlap, enabled=body.enabled,
+                                       condition=body.condition, retries=body.retries,
+                                       retry_backoff_seconds=body.retry_backoff_seconds,
+                                       timeout_seconds=body.timeout_seconds, rate_limit=body.rate_limit,
+                                       validate=body.validate_)
         except (RoutineError, ValueError) as e:
             raise HTTPException(400, str(e))
 
@@ -87,7 +113,24 @@ def create_router(get_engine: Callable[[], RoutineEngine] = default_engine, pref
 
     @r.post("/events")
     def event(body: EventIn):
-        return get_engine().emit_event(body.event, body.payload)
+        return get_engine().emit_event(body.event, body.payload, idempotency_key=body.idempotency_key)
+
+    @r.get("/status")
+    def status():
+        return get_engine().status()
+
+    @r.post("/poll-files")
+    def poll_files():
+        """Check watched folders now (the background worker also polls every few seconds)."""
+        return get_engine().poll_files()
+
+    @r.post("/conditions/test")
+    def test_condition(body: ConditionIn):
+        from .conditions import ConditionError, evaluate
+        try:
+            return {"ok": True, "result": evaluate(body.condition, {"payload": body.payload, "trigger": {}})}
+        except ConditionError as e:
+            return {"ok": False, "error": str(e)}
 
     @r.get("/{rid}")
     def get(rid: str, reveal_secret: bool = False):
@@ -99,7 +142,10 @@ def create_router(get_engine: Callable[[], RoutineEngine] = default_engine, pref
     @r.patch("/{rid}")
     def patch(rid: str, body: RoutinePatch):
         try:
-            return get_engine().update(rid, **body.model_dump())
+            fields = body.model_dump(exclude_unset=True)
+            if "validate_" in fields:
+                fields["validate"] = fields.pop("validate_")
+            return get_engine().update(rid, **fields)
         except (RoutineError, ValueError) as e:
             raise HTTPException(404 if "unknown" in str(e) else 400, str(e))
 
@@ -110,9 +156,32 @@ def create_router(get_engine: Callable[[], RoutineEngine] = default_engine, pref
         return {"ok": True}
 
     @r.post("/{rid}/run")
-    def run_now(rid: str, payload: dict | None = None):
+    def run_now(rid: str, request: Request, payload: dict | None = None, check_condition: bool = False):
+        key = request.headers.get("idempotency-key")
         try:
-            return get_engine().fire(rid, payload or {}, reason="run_now")
+            return get_engine().fire(rid, payload or {}, reason="run_now", check_condition=check_condition,
+                                     idempotency_key=f"run_now:{key}" if key else None)
+        except RoutineError as e:
+            raise HTTPException(404, str(e))
+
+    @r.post("/{rid}/enable")
+    def enable(rid: str):
+        try:
+            return get_engine().enable(rid)
+        except RoutineError as e:
+            raise HTTPException(404, str(e))
+
+    @r.post("/{rid}/disable")
+    def disable(rid: str):
+        try:
+            return get_engine().disable(rid)
+        except RoutineError as e:
+            raise HTTPException(404, str(e))
+
+    @r.post("/{rid}/rotate-secret")
+    def rotate_secret(rid: str):
+        try:
+            return get_engine().rotate_secret(rid)
         except RoutineError as e:
             raise HTTPException(404, str(e))
 
@@ -145,9 +214,11 @@ def create_webhook_router(get_engine: Callable[[], RoutineEngine] = default_engi
     async def hook(rid: str, secret: str, request: Request):
         body = await request.body()
         try:
-            entry = get_engine().handle_webhook(rid, secret, body, request.headers.get("x-signature-256"))
+            entry = get_engine().handle_webhook(rid, secret, body, request.headers.get("x-signature-256"),
+                                                headers=dict(request.headers))
         except RoutineError as e:
             raise _err(e)
-        return {"ok": True, "run_id": entry.get("run_id"), "status": entry.get("status")}
+        return {"ok": True, "run_id": entry.get("run_id"), "status": entry.get("status"),
+                "duplicate": bool(entry.get("duplicate"))}
 
     return r

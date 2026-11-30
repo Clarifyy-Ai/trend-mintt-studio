@@ -2,17 +2,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, isTerminal, streamRun, type StreamHandle } from "../api/adapter";
+import { orch, useOrchestrator } from "../api/orchestrator";
 import type { Approval, ChatMessage, RunEvent } from "../api/types";
 import { ApprovalCard, MediaCard, PendingCard, ToolStepChip } from "../components/cards";
-import { ErrorLine, Markdown } from "../components/common";
+import { Avatar, ErrorLine, Markdown, Segmented } from "../components/common";
+import { BrandLockup } from "../components/Brand";
+import { Icon } from "../components/Icon";
 import { initialRun, isMockText, runReducer, type LiveRun } from "../state/chatReducer";
-import { useUi } from "../state/ui";
+import { useActivity, useUi } from "../state/ui";
+import { TaskInlineCard } from "./TaskCenter";
 
 type LiveItem =
-  | { id: string; kind: "user"; text: string }
+  | { id: string; kind: "user"; text: string; files?: string[] }
   | { id: string; kind: "pre-approval"; text: string; approval: Approval }
   | { id: string; kind: "run"; run: LiveRun }
   | { id: string; kind: "job"; jobId: string }
+  | { id: string; kind: "task"; taskId: string }
+  | { id: string; kind: "suggest"; text: string; reasons: string[] }
   | { id: string; kind: "error"; message: string };
 
 /** Hands-free voice mode (/static/voice_mode.js, loaded by index.html) observes runs through these hooks. */
@@ -32,14 +38,28 @@ function MockBadge() {
 function Bubble({ role, mock, children }: { role: "user" | "assistant"; mock?: boolean; children: React.ReactNode }) {
   const { t } = useTranslation();
   const user = role === "user";
+  if (user) {
+    return (
+      <article className="flex justify-end" aria-label={t("chat.you")}>
+        <div className="max-w-[min(680px,88%)] rounded-2xl rounded-br-md bg-user px-4 py-2.5">{children}</div>
+      </article>
+    );
+  }
   return (
-    <article className={`flex ${user ? "justify-end" : "justify-start"}`} aria-label={user ? t("chat.you") : t("chat.assistant")}>
-      <div className={`max-w-[min(760px,92%)] rounded-tm border border-line px-4 py-2 ${user ? "bg-user" : "bg-panel"}`}>
-        {!user && <div className="muted mb-1 text-xs font-semibold">{t("chat.assistant")}{mock && <MockBadge />}</div>}
+    <article className="flex gap-3" aria-label={t("chat.assistant")}>
+      <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink" style={{ background: "linear-gradient(135deg,var(--accent),var(--accent-2))" }} aria-hidden="true">
+        <Icon name="sparkle" size={16} />
+      </span>
+      <div className="min-w-0 max-w-[min(760px,100%)] flex-1">
+        <div className="muted mb-0.5 text-xs font-semibold">{t("chat.assistant")}{mock && <MockBadge />}</div>
         {children}
       </div>
     </article>
   );
+}
+
+function Thinking({ label }: { label: string }) {
+  return <p className="muted flex items-center gap-2 text-sm" role="status"><span className="thinking flex gap-1" aria-hidden="true"><span /><span /><span /></span>{label}</p>;
 }
 
 function HistoryMessage({ m }: { m: ChatMessage }) {
@@ -56,48 +76,79 @@ function RunBubble({ run, onStop, onDecide }: { run: LiveRun; onStop: () => void
       <div aria-live="polite" aria-busy={live}>
         {run.steps.map((s) => <ToolStepChip key={s.index} step={s} />)}
         {run.pending && <PendingCard pending={run.pending} onDecide={onDecide} />}
-        {live && !run.pending && !run.text && <p className="muted text-sm">{t("chat.thinking")}</p>}
+        {live && !run.pending && !run.text && <Thinking label={t("ui.thinking")} />}
         {run.final !== null ? <Markdown text={run.final} /> : run.text ? <Markdown text={run.text} streaming={live} /> : null}
         {run.status === "cancelled" && <p className="muted text-sm">{t("chat.stopped")}</p>}
         {run.error && <p role="alert" className="text-sm text-danger">{t("chat.errorPrefix", { message: run.error })}</p>}
         {run.notice && <p className="muted text-xs">{t("chat.notice")}: {run.notice}</p>}
         <MediaCard urls={run.media} />
       </div>
-      {live && <button type="button" className="btn btn-sm mt-2" onClick={onStop}>■ {t("chat.stop")}</button>}
+      {live && <button type="button" className="btn btn-sm mt-2" onClick={onStop}><Icon name="stop" size={12} />{t("chat.stop")}</button>}
     </Bubble>
   );
 }
+
+/** Mirror chat-run tool steps into the Computer panel activity log. */
+function feedRun(run: LiveRun) {
+  const act = useActivity.getState();
+  run.steps.forEach((s) => {
+    if (!s) return;
+    act.push({ key: `run:${run.runId}:${s.index}`, source: "run", sourceId: run.runId, tool: s.name, status: String(s.status), detail: s.result || s.args, media: s.media ?? [] });
+  });
+  act.setRunLive(run.runId, !run.done && !isTerminal(run.status));
+}
+
+const STARTERS = ["ui.s1", "ui.s2", "ui.s3", "ui.s4"];
 
 export default function Chat() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const conv = useUi((s) => s.activeConversation);
+  const { chatMode, setChatMode, taskAgent, setTaskAgent, openTask } = useUi();
+  const o = useOrchestrator();
   const [items, setItems] = useState<LiveItem[]>([]);
   const [text, setText] = useState("");
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState<string[]>([]);
+  const [attached, setAttached] = useState<string[]>([]);
   const streams = useRef<StreamHandle[]>([]);
   const bottom = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const history = useQuery({ queryKey: ["messages", conv], queryFn: () => api.conversations.messages(conv!), enabled: !!conv });
+  const convTasks = useQuery({
+    queryKey: ["orch", "tasks", "conv", conv],
+    queryFn: () => orch.tasks("", 50).then((ts) => ts.filter((x) => x.conv_id === conv)),
+    enabled: !!conv && o.available,
+  });
 
   useEffect(() => {
     setItems([]);
+    setAttached([]);
     return () => { streams.current.forEach((s) => s.close()); streams.current = []; };
   }, [conv]);
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: "end" }); }, [items, history.data]);
+  useEffect(() => { if (chatMode === "task" && !o.available && !o.loading) setChatMode("chat"); }, [chatMode, o.available, o.loading, setChatMode]);
 
   const updateRun = useCallback((runId: string, ev: RunEvent) => {
-    setItems((cur) => cur.map((it) => (it.kind === "run" && it.run.runId === runId ? { ...it, run: runReducer(it.run, ev) } : it)));
+    setItems((cur) => cur.map((it) => {
+      if (it.kind !== "run" || it.run.runId !== runId) return it;
+      const run = runReducer(it.run, ev);
+      feedRun(run);
+      return { ...it, run };
+    }));
     if (ev.type === "done") {
       void qc.invalidateQueries({ queryKey: ["conversations"] });
       void qc.invalidateQueries({ queryKey: ["jobs"] });
+      void qc.invalidateQueries({ queryKey: ["media", "screenshots"] });
     }
   }, [qc]);
 
   const startRun = useCallback((runId: string) => {
     setItems((cur) => [...cur, { id: nextId(), kind: "run", run: initialRun(runId) }]);
+    useActivity.getState().setRunLive(runId, true);
     vhook("run", runId);
     streams.current.push(streamRun(runId, (ev) => updateRun(runId, ev)));
   }, [updateRun]);
@@ -124,12 +175,35 @@ export default function Chat() {
     void qc.invalidateQueries({ queryKey: ["conversations"] });
   }, [qc, conv]);
 
+  const startTask = useCallback(async (msg: string, force = false) => {
+    if (!conv) return;
+    const tk = await orch.create({ request: msg, conv_id: conv, mode: taskAgent ? "single" : force ? "orchestrate" : "auto", agent_id: taskAgent ?? undefined });
+    setItems((cur) => [...cur, { id: nextId(), kind: "task", taskId: tk.id }]);
+    useActivity.getState().setTaskLive(tk.id, true);
+    openTask(tk.id);
+    void qc.invalidateQueries({ queryKey: ["orch", "tasks"] });
+  }, [conv, taskAgent, openTask, qc]);
+
   const send = useCallback(async (msg: string, approvalId = "", echo = true) => {
     if (!conv) return;
     setErr(null);
     setBusy(true);
     try {
-      if (echo) setItems((cur) => [...cur, { id: nextId(), kind: "user", text: msg }]);
+      if (echo) setItems((cur) => [...cur, { id: nextId(), kind: "user", text: msg, files: attached }]);
+      setAttached([]);
+      if (useUi.getState().chatMode === "task") { await startTask(msg); return; }
+      // Escalation: the orchestrator decides whether this needs an agent team. Slash commands and
+      // approval re-sends always go straight to the single-agent Auto flow.
+      if (o.available && !approvalId && !msg.startsWith("/")) {
+        const rt = await orch.route(msg, conv, true).catch(() => null);
+        if (rt && rt.mode === "orchestrator" && rt.task) {
+          const tk = rt.task;
+          setItems((cur) => [...cur, { id: nextId(), kind: "task", taskId: tk.id }]);
+          useActivity.getState().setTaskLive(tk.id, true);
+          void qc.invalidateQueries({ queryKey: ["orch", "tasks"] });
+          return;
+        }
+      }
       const r = await api.conversations.send(conv, msg, approvalId);
       if (r.status === "approval_required") {
         setItems((cur) => [...cur, { id: nextId(), kind: "pre-approval", text: msg, approval: r.approval }]);
@@ -145,7 +219,7 @@ export default function Chat() {
     } finally {
       setBusy(false);
     }
-  }, [conv, startRun, waitJob]);
+  }, [conv, startRun, waitJob, startTask, attached, o.available, qc]);
 
   const decidePre = async (item: Extract<LiveItem, { kind: "pre-approval" }>, d: "approve" | "deny") => {
     await api.approvals.decide(item.approval.id, d);
@@ -187,47 +261,117 @@ export default function Chat() {
     void send(msg);
   };
 
-  const onAttach = async (f: File | undefined) => {
-    if (!f || !conv) return;
-    try { await api.conversations.attach(conv, f); setItems((cur) => [...cur, { id: nextId(), kind: "user", text: t("chat.attached", { name: f.name }) }]); } catch (e) { setErr(e); }
+  const onAttach = async (files: FileList | null) => {
+    if (!files || !conv) return;
+    for (const f of Array.from(files)) {
+      setUploading((u) => [...u, f.name]);
+      try { await api.conversations.attach(conv, f); setAttached((a) => [...a, f.name]); }
+      catch (e) { setErr(e); }
+      finally { setUploading((u) => u.filter((x) => x !== f.name)); }
+    }
   };
+
+  // Auto-grow composer.
+  useEffect(() => { const el = inputRef.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; } }, [text]);
 
   if (!conv) return <div className="grid h-full place-items-center p-6 text-center"><p className="muted">{t("chat.selectChat")}</p></div>;
 
-  const empty = !history.data?.length && !items.length;
+  const agent = o.agents.find((a) => a.id === taskAgent);
+  const shownTaskIds = new Set(items.filter((i) => i.kind === "task").map((i) => (i as { taskId: string }).taskId));
+  const pastTasks = (convTasks.data ?? []).filter((x) => !shownTaskIds.has(x.id)).reverse();
+  const empty = !history.data?.length && !items.length && !pastTasks.length;
+  const orchTitle = o.missing ? t("ui.orchMissing") : undefined;
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex-1 space-y-3 overflow-y-auto p-4" role="log" aria-label={t("nav.chat")}>
-        {empty && (
-          <div className="mx-auto mt-[10vh] max-w-md text-center">
-            <h1 className="text-2xl font-bold">{t("chat.emptyTitle")}</h1>
-            <p className="muted mt-2">{t("chat.emptyBody")}</p>
-          </div>
-        )}
-        {history.data?.map((m, i) => <HistoryMessage key={m.id ?? i} m={m} />)}
-        {items.map((it) => {
-          switch (it.kind) {
-            case "user": return <Bubble key={it.id} role="user"><p className="whitespace-pre-wrap">{it.text}</p></Bubble>;
-            case "pre-approval": return <Bubble key={it.id} role="assistant"><ApprovalCard approval={it.approval} onDecide={(d) => decidePre(it, d)} /></Bubble>;
-            case "run": return <RunBubble key={it.id} run={it.run} onStop={() => void api.runs.cancel(it.run.runId).catch(setErr)} onDecide={(d, v) => api.runs.resolve(it.run.runId, d, v)} />;
-            case "job": return <Bubble key={it.id} role="assistant"><p className="muted text-sm" aria-live="polite">{t("chat.thinking")}</p></Bubble>;
-            case "error": return <Bubble key={it.id} role="assistant"><p role="alert" className="text-danger">{t("chat.errorPrefix", { message: it.message })}</p></Bubble>;
-            default: return null;
-          }
-        })}
-        <div ref={bottom} />
+      <div className="flex-1 overflow-y-auto" role="log" aria-label={t("nav.chat")}>
+        <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6">
+          {empty && (
+            <div className="mx-auto mt-[8vh] max-w-xl text-center">
+              {agent ? <div className="mb-3 flex justify-center"><Avatar name={agent.name} emoji={agent.avatar} color={agent.color} size={56} /></div>
+                : <div className="mb-5 flex justify-center"><BrandLockup width={168} /></div>}
+              <h1 className="text-2xl font-bold tracking-tight">{agent ? t("ui.talkTo", { name: agent.name }) : t("chat.emptyTitle")}</h1>
+              <p className="muted mt-2">{agent?.description ?? t("chat.emptyBody")}</p>
+              <div className="mt-6 grid gap-2 sm:grid-cols-2">
+                {STARTERS.map((k) => (
+                  <button key={k} type="button" className="card-hover !p-3 text-left text-sm" onClick={() => { setText(t(k)); inputRef.current?.focus(); }}>{t(k)}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {history.data?.map((m, i) => <HistoryMessage key={m.id ?? i} m={m} />)}
+          {pastTasks.map((x) => (
+            <div key={x.id} className="space-y-5">
+              <Bubble role="user"><p className="whitespace-pre-wrap">{x.request}</p></Bubble>
+              <Bubble role="assistant"><TaskInlineCard id={x.id} /></Bubble>
+            </div>
+          ))}
+          {items.map((it) => {
+            switch (it.kind) {
+              case "user": return (
+                <Bubble key={it.id} role="user">
+                  <p className="whitespace-pre-wrap">{it.text}</p>
+                  {!!it.files?.length && <div className="mt-1 flex flex-wrap gap-1">{it.files.map((f) => <span key={f} className="chip"><Icon name="paperclip" size={11} />{f}</span>)}</div>}
+                </Bubble>
+              );
+              case "pre-approval": return <Bubble key={it.id} role="assistant"><ApprovalCard approval={it.approval} onDecide={(d) => decidePre(it, d)} /></Bubble>;
+              case "run": return <RunBubble key={it.id} run={it.run} onStop={() => void api.runs.cancel(it.run.runId).catch(setErr)} onDecide={(d, v) => api.runs.resolve(it.run.runId, d, v)} />;
+              case "job": return <Bubble key={it.id} role="assistant"><Thinking label={t("ui.thinking")} /></Bubble>;
+              case "task": return <Bubble key={it.id} role="assistant"><TaskInlineCard id={it.taskId} /></Bubble>;
+              case "suggest": return (
+                <div key={it.id} className="ml-11 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-line px-3 py-2 text-sm">
+                  <Icon name="agents" size={15} className="accent-text" />
+                  <span className="flex-1">{t("ui.suggestTeam")}</span>
+                  <button type="button" className="btn-primary btn-sm" onClick={() => { setItems((c) => c.filter((x) => x.id !== it.id)); void startTask(it.text, true).catch(setErr); }}>{t("ui.runAsTask")}</button>
+                  <button type="button" className="btn-ghost text-xs" onClick={() => setItems((c) => c.filter((x) => x.id !== it.id))}>{t("ui.dismiss")}</button>
+                </div>
+              );
+              case "error": return <Bubble key={it.id} role="assistant"><p role="alert" className="text-danger">{t("chat.errorPrefix", { message: it.message })}</p></Bubble>;
+              default: return null;
+            }
+          })}
+          <div ref={bottom} />
+        </div>
       </div>
-      <form className="border-t border-line p-3" onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
-        <ErrorLine error={err} />
-        <div className="flex items-end gap-2">
-          <input ref={fileRef} type="file" className="hidden" onChange={(e) => { void onAttach(e.target.files?.[0]); e.target.value = ""; }} aria-hidden="true" tabIndex={-1} />
-          <button type="button" className="btn" aria-label={t("chat.attach")} onClick={() => fileRef.current?.click()}>📎</button>
-          <label htmlFor="composer" className="sr-only">{t("chat.placeholder")}</label>
-          <textarea id="composer" className="input max-h-48 min-h-[44px] flex-1 resize-y" rows={1} placeholder={t("chat.placeholder")} value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSubmit(); } }} />
-          <button type="button" id="voiceModeBtn" className="btn vm-toggle" aria-pressed="false" title="Hands-free voice mode (Ctrl+Space = push to talk)">🎙 Voice mode</button>
-          <button type="submit" className="btn-primary" disabled={busy || !text.trim()}>{t("chat.send")}</button>
+      <form className="px-3 pb-3 pt-1 md:px-4" onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+        <div className="mx-auto w-full max-w-3xl">
+          <ErrorLine error={err} />
+          <div className="rounded-2xl border border-line bg-bg2 p-2 shadow-tm focus-within:border-accent">
+            {(attached.length > 0 || uploading.length > 0) && (
+              <div className="flex flex-wrap gap-1 px-1 pb-1">
+                {attached.map((f) => <span key={f} className="chip"><Icon name="paperclip" size={11} />{f}</span>)}
+                {uploading.map((f) => <span key={f} className="chip"><span className="spinner !h-3 !w-3" />{f}</span>)}
+              </div>
+            )}
+            {chatMode === "task" && (
+              <div className="flex items-center gap-2 px-1 pb-1 text-xs">
+                {agent ? <Avatar name={agent.name} emoji={agent.avatar} color={agent.color} size={20} /> : <Icon name="agents" size={14} className="accent-text" />}
+                <span className="muted">{agent ? t("ui.taskFor", { name: agent.name }) : t("ui.taskAuto")}</span>
+                {agent && <button type="button" className="btn-ghost !px-1 text-xs" onClick={() => setTaskAgent(null)} aria-label={t("ui.clearAgent")}><Icon name="close" size={12} /></button>}
+              </div>
+            )}
+            <label htmlFor="composer" className="sr-only">{t("chat.placeholder")}</label>
+            <textarea id="composer" ref={inputRef} className="max-h-[220px] min-h-[44px] w-full resize-none bg-transparent px-2 py-2 text-[15px] outline-none focus-visible:outline-none" rows={1}
+              placeholder={chatMode === "task" ? t("ui.taskPlaceholder") : t("chat.placeholder")} value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSubmit(); } }} />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => { void onAttach(e.target.files); e.target.value = ""; }} aria-hidden="true" tabIndex={-1} />
+              <button type="button" className="icon-btn" aria-label={t("chat.attach")} title={t("chat.attach")} onClick={() => fileRef.current?.click()}><Icon name="paperclip" /></button>
+              <Segmented label={t("ui.mode")} value={chatMode} onChange={setChatMode} options={[
+                { value: "chat", label: t("ui.modeChat"), icon: "chat" },
+                { value: "task", label: t("ui.modeTask"), icon: "agents", disabled: !o.available, title: orchTitle ?? t("ui.modeTaskHint") },
+              ]} />
+              <span className="flex-1" />
+              <button type="button" id="voiceModeBtn" className="btn vm-toggle" aria-pressed="false" title="Hands-free voice mode (Ctrl+Space = push to talk)">
+                <Icon name="mic" size={15} /><span className="hidden sm:inline">{t("ui.voice")}</span>
+              </button>
+              <button type="submit" className="btn-primary !rounded-full !px-3" disabled={busy || !text.trim()} aria-label={t("chat.send")}>
+                {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="send" size={16} />}<span className="hidden sm:inline">{t("chat.send")}</span>
+              </button>
+            </div>
+          </div>
+          <p className="muted mt-1.5 text-center text-[11px]">{t("ui.composerHint")}</p>
         </div>
       </form>
     </div>

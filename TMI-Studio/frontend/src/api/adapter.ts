@@ -283,6 +283,24 @@ export const api = {
     remove: (name: string) => request<unknown>(`/api/connectors/${enc(name)}`, { method: "DELETE" }),
     catalog: () => v1List("/connectors/catalog"),
   },
+  /** Desktop-control session switch (the "screen control" toggle / kill switch). */
+  desktop: {
+    get: () => request<{ allow: boolean; available: boolean }>("/api/desktop/session"),
+    set: (allow: boolean) => request<{ allow: boolean; available: boolean }>("/api/desktop/session", { method: "POST", body: { allow } }),
+  },
+  /** Browser hand-off: the agent asks the owner to type something (login, OTP) into the page. */
+  handoff: {
+    list: () => request<{ requests: { request_id: string; kind: string; prompt: string; secret: boolean; created_at?: number; expires_at?: number }[] }>("/api/handoff").then((d) => d.requests ?? []),
+    /** Value goes straight to the request body; never stored. */
+    submit: (id: string, value: string) => request<{ ok: boolean }>(`/api/handoff/${enc(id)}`, { method: "POST", body: { value } }),
+    cancel: (id: string) => request<{ ok: boolean }>(`/api/handoff/${enc(id)}/cancel`, { method: "POST" }),
+  },
+  system: {
+    ollama: () => request<Record<string, unknown>>("/api/ollama"),
+    providers: () => request<{ status: Record<string, unknown>; integrations: unknown }>("/api/providers"),
+    voiceMode: () => request<Record<string, unknown>>("/api/voice/mode/status"),
+    tools: () => request<{ tools: string[] }>("/api/tools"),
+  },
   /** §7.1 resources not yet in the backend: return null on 404. */
   v1: {
     list: v1List,

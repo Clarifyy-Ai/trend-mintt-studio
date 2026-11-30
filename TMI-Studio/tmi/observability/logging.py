@@ -133,3 +133,42 @@ def get_logger(name: str = "") -> Any:
     if structlog is not None and _state["handler"] is not None:
         return structlog.get_logger(full)
     return logging.getLogger(full)
+
+
+def current_log_dir() -> Path | None:
+    return _state["dir"]
+
+
+def recent_errors(log_dir: str | Path | None = None, *, limit: int = 20,
+                  levels: tuple[str, ...] = ("error", "critical", "exception"),
+                  max_bytes: int = 512 * 1024) -> list[dict]:
+    """Newest-first error records from the structured JSON log (current file + first rotation).
+    Only the tail of each file is read; every value is scrubbed of known secrets."""
+    base = Path(log_dir) if log_dir else _state["dir"]
+    if not base:
+        return []
+    out: list[dict] = []
+    secrets = known_secrets()
+    for name in ("tmi.jsonl", "tmi.jsonl.1"):
+        path = base / name
+        try:
+            size = path.stat().st_size
+            with path.open("rb") as fh:
+                fh.seek(max(0, size - max_bytes))
+                lines = fh.read().decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or str(rec.get("level", "")).lower() not in levels:
+                continue
+            exc = str(rec.get("exc") or "")
+            out.append(scrub({"ts": rec.get("ts"), "level": rec.get("level"), "logger": rec.get("logger"),
+                              "event": str(rec.get("event", ""))[:500],
+                              "exc": exc.strip().splitlines()[-1][:300] if exc else ""}, secrets))
+            if len(out) >= limit:
+                return out
+    return out

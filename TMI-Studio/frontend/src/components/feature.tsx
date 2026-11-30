@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api/http";
 import { asList, EventSocket, notifications, V1, type BusEvent, type Notification, type SockLike } from "../api/v1";
 import { Empty, ErrorLine, Loading, NotAvailable, fmtWhen } from "./common";
+import { Icon } from "./Icon";
 
 /** Loading / not-mounted / error / empty / data states for one query. */
 export function QueryState<T>({ q, path, isEmpty, empty, children }: {
@@ -53,7 +54,7 @@ export function NotificationBell({ socketFactory }: { socketFactory?: (url: stri
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [live, setLive] = useState<BusEvent[]>([]);
-  const q = useQuery({ queryKey: ["v1", "notifications"], queryFn: () => notifications.list(false, 30), retry: false });
+  const q = useQuery({ queryKey: ["v1", "notifications"], queryFn: () => notifications.list(false, 30), retry: false, refetchInterval: 30000 });
   const items = asList<Notification>(q.data, "notifications");
   const unread = items.filter((n) => !n.read).length + live.length;
   const ref = useRef<HTMLDivElement>(null);
@@ -79,9 +80,9 @@ export function NotificationBell({ socketFactory }: { socketFactory?: (url: stri
 
   return (
     <div className="relative" ref={ref}>
-      <button type="button" className="btn btn-sm" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(!open); }}
+      <button type="button" className="icon-btn relative" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(!open); }}
         aria-label={t("notify.bell", { count: unread })}>
-        <span aria-hidden="true">🔔</span>{unread > 0 && <span className="badge ml-1" data-testid="bell-count">{unread}</span>}
+        <Icon name="bell" />{unread > 0 && <span className="count absolute -right-0.5 -top-0.5" data-testid="bell-count">{unread}</span>}
       </button>
       {open && (
         <div role="dialog" aria-label={t("notify.title")} className="absolute right-0 z-40 mt-2 w-[min(360px,calc(100vw-32px))] rounded-tm border border-line bg-bg2 p-3 shadow-tm">

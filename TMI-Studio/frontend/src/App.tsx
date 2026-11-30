@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from "react";
+import { Component, lazy, Suspense, useEffect, type ComponentType, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter, Route, Routes } from "react-router-dom";
 import { ApiError } from "./api/http";
@@ -8,43 +8,45 @@ import i18n from "./i18n";
 import { useUi } from "./state/ui";
 import Chat from "./screens/Chat";
 
+type Mod = Record<string, unknown>;
+const pick = <M extends Mod>(load: () => Promise<M>, name: keyof M) => lazy(() => load().then((m) => ({ default: m[name] as ComponentType })));
+
 const Ops = () => import("./screens/Ops");
 const System = () => import("./screens/System");
 const Studio = () => import("./screens/Studio");
 const Agents = () => import("./screens/Agents");
-const Jobs = lazy(() => Ops().then((m) => ({ default: m.Jobs })));
-const Tasks = lazy(() => Ops().then((m) => ({ default: m.Tasks })));
-const Settings = lazy(() => System().then((m) => ({ default: m.Settings })));
-const Usage = lazy(() => System().then((m) => ({ default: m.Usage })));
-const Diagnostics = lazy(() => System().then((m) => ({ default: m.Diagnostics })));
-const Updates = lazy(() => System().then((m) => ({ default: m.Updates })));
-const Code = lazy(() => Studio().then((m) => ({ default: m.Code })));
-const Documentary = lazy(() => Studio().then((m) => ({ default: m.Documentary })));
-const Connectors = lazy(() => Agents().then((m) => ({ default: m.Connectors })));
 const F = () => import("./screens/Features");
-const FEATURES: [string, keyof Awaited<ReturnType<typeof F>>][] = [
-  ["/approvals", "ApprovalsInbox"], ["/memory", "MemoryScreen"], ["/skills", "SkillsScreen"], ["/routines", "RoutinesScreen"],
+const H = () => import("./screens/Hubs");
+const TC = () => import("./screens/TaskCenter");
+
+const Jobs = pick(Ops, "Jobs");
+const ApprovalHistory = pick(Ops, "Approvals");
+const Settings = pick(System, "Settings");
+const Usage = pick(System, "Usage");
+const Diagnostics = pick(System, "Diagnostics");
+const Updates = pick(System, "Updates");
+const Code = pick(Studio, "Code");
+const Documentary = pick(Studio, "Documentary");
+const Connectors = pick(Agents, "Connectors");
+const ApprovalCenter = pick(H, "ApprovalCenter");
+const FilesScreen = pick(H, "FilesScreen");
+const HealthScreen = pick(H, "HealthScreen");
+const StudioHub = pick(H, "StudioHub");
+const MoreHub = pick(H, "MoreHub");
+const AboutCard = pick(H, "AboutCard");
+const WithSettingsTabs = lazy(() => H().then((m) => ({ default: m.WithSettingsTabs })));
+const TaskCenter = pick(TC, "TaskCenter");
+const TaskHistory = pick(TC, "TaskHistory");
+const AgentsDirectory = lazy(() => import("./screens/AgentsDirectory"));
+
+const FEATURES: [string, string][] = [
+  ["/approvals/actions", "ApprovalsInbox"], ["/memory", "MemoryScreen"], ["/skills", "SkillsScreen"], ["/routines", "RoutinesScreen"],
   ["/library", "LibraryScreen"], ["/notifications", "NotificationsScreen"], ["/pages", "PagesScreen"], ["/box", "BoxScreen"],
   ["/machines", "MachinesScreen"], ["/email", "CommsScreen"], ["/voice", "VoiceScreen"], ["/rooms", "TeammatesScreen"],
   ["/coding", "CodingScreen"], ["/shop", "CommerceScreen"], ["/account", "AccountScreen"],
 ];
-const FEATURE_EL = FEATURES.map(([path, name]) => {
-  const C = lazy(() => F().then((m) => ({ default: m[name] as () => JSX.Element })));
-  return { path, C };
-});
-const Shell = lazy(() => Agents().then((m) => ({ default: m.Shell })));
-
-const SHELLS: { path: string; titleKey: string; api: string; descKey: string }[] = [
-  { path: "/library", titleKey: "nav.library", api: "/library", descKey: "shell.library" },
-  { path: "/pages", titleKey: "nav.pages", api: "/pages", descKey: "shell.pages" },
-  { path: "/skills", titleKey: "nav.skills", api: "/skills", descKey: "shell.skills" },
-  { path: "/machines", titleKey: "nav.machines", api: "/machines", descKey: "shell.machines" },
-  { path: "/box", titleKey: "nav.box", api: "/box", descKey: "shell.box" },
-  { path: "/email", titleKey: "nav.email", api: "/email/inboxes", descKey: "shell.email" },
-  { path: "/rooms", titleKey: "nav.rooms", api: "/rooms", descKey: "shell.rooms" },
-  { path: "/coding", titleKey: "nav.coding", api: "/coding/runs", descKey: "shell.coding" },
-  { path: "/onboarding", titleKey: "nav.onboarding", api: "/me", descKey: "shell.onboarding" },
-];
+const FEATURE_EL = FEATURES.map(([path, name]) => ({ path, C: pick(F, name as never) }));
+const Shell = pick(Agents, "Shell") as unknown as ComponentType<{ titleKey: string; path: string; descKey: string }>;
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -64,29 +66,62 @@ function Prefs() {
   return null;
 }
 
+/** Keeps the shell alive when a screen throws (e.g. a stale chunk after an app update). */
+class ScreenBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error) { console.warn("Screen failed:", error.message); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    const stale = /dynamically imported module|Loading chunk/i.test(this.state.error.message);
+    return (
+      <div className="mx-auto max-w-lg p-8 text-center" role="alert">
+        <p className="text-lg font-semibold">{i18n.t(stale ? "ui.updatedTitle" : "ui.crashTitle")}</p>
+        <p className="muted mt-1 text-sm">{stale ? i18n.t("ui.updatedBody") : this.state.error.message}</p>
+        <div className="mt-4 flex justify-center gap-2">
+          <button type="button" className="btn-primary" onClick={() => window.location.reload()}>{i18n.t("ui.reload")}</button>
+          {!stale && <button type="button" className="btn" onClick={() => this.setState({ error: null })}>{i18n.t("common.retry")}</button>}
+        </div>
+      </div>
+    );
+  }
+}
+
+const tabbed = (C: ComponentType) => <WithSettingsTabs><C /></WithSettingsTabs>;
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Prefs />
       <HashRouter>
         <Layout>
+          <ScreenBoundary>
           <Suspense fallback={<div className="p-6"><Loading /></div>}>
             <Routes>
               <Route path="/" element={<Chat />} />
+              <Route path="/agents" element={<AgentsDirectory />} />
+              <Route path="/tasks" element={<TaskCenter />} />
+              <Route path="/tasks/history" element={<TaskHistory />} />
               <Route path="/jobs" element={<Jobs />} />
-              <Route path="/tasks" element={<Tasks />} />
-              <Route path="/connectors" element={<Connectors />} />
-              <Route path="/usage" element={<Usage />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/diagnostics" element={<Diagnostics />} />
-              <Route path="/updates" element={<Updates />} />
+              <Route path="/approvals" element={<ApprovalCenter />} />
+              <Route path="/approvals/history" element={<ApprovalHistory />} />
+              <Route path="/files" element={<FilesScreen />} />
+              <Route path="/health" element={<HealthScreen />} />
+              <Route path="/studio" element={<StudioHub />} />
+              <Route path="/more" element={<MoreHub />} />
+              <Route path="/connectors" element={tabbed(Connectors)} />
+              <Route path="/usage" element={tabbed(Usage)} />
+              <Route path="/settings" element={<WithSettingsTabs><Settings /><AboutCard /></WithSettingsTabs>} />
+              <Route path="/diagnostics" element={tabbed(Diagnostics)} />
+              <Route path="/updates" element={tabbed(Updates)} />
               <Route path="/code" element={<Code />} />
               <Route path="/documentary" element={<Documentary />} />
               {FEATURE_EL.map(({ path, C }) => <Route key={path} path={path} element={<C />} />)}
-              {SHELLS.map((s) => <Route key={s.path} path={s.path} element={<Shell titleKey={s.titleKey} path={s.api} descKey={s.descKey} />} />)}
+              <Route path="/onboarding" element={<Shell titleKey="nav.onboarding" path="/me" descKey="shell.onboarding" />} />
               <Route path="*" element={<Chat />} />
             </Routes>
           </Suspense>
+          </ScreenBoundary>
         </Layout>
       </HashRouter>
     </QueryClientProvider>

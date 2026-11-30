@@ -177,6 +177,9 @@ def create_app(studio=None) -> FastAPI:
     app.include_router(importlib.import_module("tmi.web.routes_timeline").router)
     app.include_router(importlib.import_module("tmi.web.routes_budget_voice").build_router(app, studio))
     app.include_router(importlib.import_module("tmi.web.routes_voice_mode").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_documents").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_orchestrator").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_operator").build_router(app, studio))
     # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
     # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
     app.state.local_session = os.environ.get("TMI_WEB_TOKEN") or secrets.token_urlsafe(32)
@@ -661,7 +664,11 @@ def create_app(studio=None) -> FastAPI:
 
     @app.get("/api/code/edits")
     def code_edits():
-        return {"edits": _clean(studio, _ws_or_400().pending())}
+        try:
+            ws = cw.current()
+        except ValueError:
+            return {"edits": []}  # no workspace open yet: nothing pending
+        return {"edits": _clean(studio, ws.pending())}
 
     @app.post("/api/code/edits/{edit_id}/{decision}")
     def code_edit_decide(edit_id: str, decision: str):
@@ -1449,7 +1456,12 @@ def create_app(studio=None) -> FastAPI:
     def index():
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(STATIC_DIR / "brand" / "favicon.ico", media_type="image/x-icon")
+
     app.include_router(__import__("tmi.web.routes_diagnostics", fromlist=["router"]).router)
+    app.include_router(importlib.import_module("tmi.observability.health_api").create_router(app))
     app.include_router(__import__("tmi.web.routes_update", fromlist=["router"]).router)
     # React UI (built from frontend/ into tmi/web/dist). The legacy UI stays at "/" (and "/?legacy=1").
     if DIST_DIR.is_dir():

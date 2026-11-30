@@ -247,6 +247,7 @@ export class EventSocket {
   private sock: SockLike | null = null;
   private retry = 0;
   private closed = false;
+  private everOpened = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   constructor(private readonly topics: string[], private readonly onEvent: (e: BusEvent) => void,
     private readonly factory: (url: string) => SockLike = (u) => new WebSocket(u) as unknown as SockLike, private readonly path = "/ws") {}
@@ -260,6 +261,7 @@ export class EventSocket {
     this.sock = s;
     s.onopen = () => {
       this.retry = 0;
+      this.everOpened = true;
       s.send(JSON.stringify({ type: "subscribe", topics: this.topics }));
       this.timer = setInterval(() => { if (s.readyState === 1) s.send(JSON.stringify({ type: "ping" })); }, 25000);
     };
@@ -270,6 +272,8 @@ export class EventSocket {
       this.sock = null;
       if (this.timer) clearInterval(this.timer);
       if (this.closed) return;
+      // Backend without WebSocket support: stop after two failed attempts (screens still poll).
+      if (!this.everOpened && this.retry >= 1) { this.closed = true; return; }
       setTimeout(() => this.start(), Math.min(15000, 500 * 2 ** this.retry++));
     };
     return this;

@@ -51,6 +51,8 @@ def main() -> int:
             args += ["--port", os.environ["TMI_WEB_PORT"]]
         if os.environ.get("TMI_WEB_HEADLESS") == "1":
             args.append("--headless")
+        if "--background" in sys.argv[1:]:  # start-with-Windows (tray only, window hidden)
+            args.append("--background")
         return web_main(args) or 0
     except Exception:
         log = log_dir / "startup_error.log"

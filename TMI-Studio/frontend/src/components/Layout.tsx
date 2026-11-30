@@ -1,23 +1,82 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/adapter";
+import { orch, useOrchestrator } from "../api/orchestrator";
 import { approvals as approvalsV1 } from "../api/v1";
 import { ROUTES } from "../routes";
-import { useUi } from "../state/ui";
+import { CONTROL_TOOL, useActivity, useUi } from "../state/ui";
+import { ApiError } from "../api/http";
+import { BrandLockup, BrandMark } from "./Brand";
+import { Avatar, fmtAgo } from "./common";
 import { NotificationBell } from "./feature";
+import { Icon } from "./Icon";
 
-function Sidebar() {
+const ComputerPanel = lazy(() => import("./ComputerPanel"));
+const TaskPanel = lazy(() => import("../screens/TaskCenter").then((m) => ({ default: m.TaskPanel })));
+
+/** Pending approvals across legacy spend, v1 action cards and orchestrator tasks (for the rail badge). */
+export function usePendingCount(): number {
+  const legacy = useQuery({ queryKey: ["approvals", "pending"], queryFn: () => api.approvals.list("pending"), refetchInterval: 8000, retry: false });
+  const v1 = useQuery({ queryKey: ["v1", "approvals", "pending"], queryFn: () => approvalsV1.all("pending"), refetchInterval: 12000, retry: false });
+  const { available } = useOrchestrator();
+  const tasks = useQuery({ queryKey: ["orch", "tasks", "awaiting_approval"], queryFn: () => orch.tasks("awaiting_approval"), enabled: available, refetchInterval: 8000, retry: false });
+  return (legacy.data?.approvals.length ?? 0) + (v1.data?.items.length ?? 0) + (tasks.data?.length ?? 0);
+}
+
+function Brand({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <NavLink to="/" className="flex items-center gap-2" aria-label={t("app.name")}>
+      <span className="grid h-10 w-11 place-items-center"><BrandMark width={42} /></span>
+      {!compact && <span className="leading-tight"><span className="block font-bold">{t("app.name")}</span><span className="muted block text-xs">{t("app.tagline")}</span></span>}
+    </NavLink>
+  );
+}
+
+function Rail() {
+  const { t } = useTranslation();
+  const { theme, setTheme, setHelp } = useUi();
+  const n = usePendingCount();
+  return (
+    <div className="flex h-full flex-col items-center gap-1 py-3">
+      <Brand compact />
+      <nav aria-label={t("nav.main")} className="mt-3 flex flex-1 flex-col items-center gap-1 overflow-y-auto">
+        {ROUTES.filter((r) => r.rail).map((r) => (
+          <NavLink key={r.path} to={r.path} end={r.path === "/"} title={t(`nav.${r.key}`)} aria-label={t(`nav.${r.key}`)}
+            className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Icon name={r.icon} size={19} />
+            {r.key === "approvals" && n > 0 && <span className="count" aria-label={t("ui.pendingCount", { count: n })}>{n}</span>}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="flex flex-col items-center gap-1">
+        <button type="button" className="nav-item" title={t("ui.shortcuts")} aria-label={t("ui.shortcuts")} onClick={() => setHelp(true)}><Icon name="keyboard" size={18} /></button>
+        <button type="button" className="nav-item" title={t("palette.toggleTheme")} aria-label={t("palette.toggleTheme")} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          <Icon name={theme === "dark" ? "sun" : "moon"} size={18} />
+        </button>
+        <NavLink to="/health" title={t("nav.health")} aria-label={t("nav.health")} className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}><Icon name="pulse" size={18} /></NavLink>
+        <NavLink to="/settings" title={t("nav.settings")} aria-label={t("nav.settings")} className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}><Icon name="settings" size={18} /></NavLink>
+      </div>
+    </div>
+  );
+}
+
+/** Grok-style list: AI teammates (orchestrator agents) with last activity, then chats. */
+function ContextList() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const nav = useNavigate();
+  const loc = useLocation();
   const [q, setQ] = useState("");
-  const active = useUi((s) => s.activeConversation);
-  const setConversation = useUi((s) => s.setConversation);
-  const setSidebar = useUi((s) => s.setSidebar);
+  const [allAgents, setAllAgents] = useState(false);
+  const { activeConversation: active, setConversation, setSidebar, taskAgent, setTaskAgent, chatMode, setChatMode, lang, setLang } = useUi();
   const convs = useQuery({ queryKey: ["conversations", q], queryFn: () => api.conversations.list(q) });
+  const o = useOrchestrator();
+  const tasks = useQuery({ queryKey: ["orch", "tasks", ""], queryFn: () => orch.tasks("", 60), enabled: o.available, refetchInterval: 10000 });
+  const liveTasks = useActivity((s) => s.liveTasks);
 
   useEffect(() => {
     if (!active && convs.data?.active) setConversation(convs.data.active);
@@ -31,146 +90,225 @@ function Sidebar() {
   const pick = (id: string) => {
     setConversation(id);
     void api.conversations.select(id).catch(() => undefined);
-    nav("/");
+    if (loc.pathname !== "/") nav("/");
+    setSidebar(false);
+  };
+  const pickAgent = (id: string | null) => {
+    setTaskAgent(id);
+    setChatMode(id ? "task" : "chat");
+    if (loc.pathname !== "/") nav("/");
     setSidebar(false);
   };
 
+  const lastFor = useMemo(() => {
+    const m = new Map<string, { text: string; at?: number; live: boolean }>();
+    for (const tk of tasks.data ?? []) {
+      for (const a of tk.agents ?? []) {
+        if (!m.has(a)) m.set(a, { text: tk.request, at: tk.updated_at, live: liveTasks.includes(tk.id) || ["executing", "planning", "validating"].includes(String(tk.status)) });
+      }
+    }
+    return m;
+  }, [tasks.data, liveTasks]);
+  const agents = [...o.agents].sort((a, b) => (lastFor.get(b.id)?.at ?? 0) - (lastFor.get(a.id)?.at ?? 0));
+  const ql = q.toLowerCase();
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <button type="button" className="btn-primary w-full justify-center" onClick={() => create.mutate()}>＋ {t("sidebar.newChat")}</button>
-      <label className="sr-only" htmlFor="chat-search">{t("sidebar.searchChats")}</label>
-      <input id="chat-search" className="input" type="search" placeholder={t("sidebar.searchChats")} value={q} onChange={(e) => setQ(e.target.value)} />
-      <h2 className="muted px-1 text-xs font-semibold uppercase tracking-wide">{t("sidebar.chats")}</h2>
-      <ul className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1" aria-label={t("sidebar.chats")}>
-        {convs.data?.conversations.length === 0 && <li className="muted px-2 text-sm">{t("sidebar.noChats")}</li>}
-        {convs.data?.conversations.map((c) => (
-          <li key={c.id} className={`group flex items-center gap-1 rounded-lg ${c.id === active ? "bg-glass ring-1 ring-line" : ""}`}>
-            <button type="button" className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm" aria-current={c.id === active ? "true" : undefined} onClick={() => pick(c.id)}>{c.title}</button>
-            <button type="button" className="btn-sm rounded opacity-60 hover:opacity-100 focus:opacity-100" aria-label={`${t("common.rename")}: ${c.title}`}
-              onClick={() => { const title = window.prompt(t("sidebar.renamePrompt"), c.title); if (title && title.trim()) rename.mutate({ id: c.id, title: title.trim() }); }}>✎</button>
-            <button type="button" className="btn-sm rounded text-danger opacity-60 hover:opacity-100 focus:opacity-100" aria-label={`${t("common.delete")}: ${c.title}`}
-              onClick={() => { if (window.confirm(t("common.confirmDelete"))) remove.mutate(c.id); }}>🗑</button>
-          </li>
-        ))}
-      </ul>
-      <TopLinks />
-      <Prefs />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+        <button type="button" className="btn-primary flex-1" onClick={() => create.mutate()}><Icon name="plus" size={16} />{t("sidebar.newChat")}</button>
+        <button type="button" className="icon-btn md:hidden" aria-label={t("nav.closeMenu")} onClick={() => setSidebar(false)}><Icon name="close" /></button>
+      </div>
+      <div className="px-3 pb-2">
+        <label className="sr-only" htmlFor="chat-search">{t("sidebar.searchChats")}</label>
+        <div className="relative">
+          <span className="muted pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"><Icon name="search" size={15} /></span>
+          <input id="chat-search" className="input pl-8" type="search" placeholder={t("sidebar.searchChats")} value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <h2 className="muted flex items-center justify-between px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider">
+          {t("ui.teammates")}
+          {o.available && <NavLink to="/agents" className="normal-case tracking-normal hover:underline" onClick={() => setSidebar(false)}>{t("ui.manage")}</NavLink>}
+        </h2>
+        {o.loading && <div className="px-2 py-1"><span className="spinner" aria-hidden="true" /></div>}
+        {o.missing && <p className="muted px-2 pb-2 text-xs" title={t("ui.orchMissing")}>{t("ui.teammatesOff")}</p>}
+        {o.available && (
+          <ul aria-label={t("ui.teammates")} className="space-y-0.5">
+            <li>
+              <button type="button" className={`list-row ${taskAgent === null && chatMode === "task" ? "active" : ""}`} onClick={() => pickAgent(null)}>
+                <Avatar name="Auto" emoji="✨" color="linear-gradient(135deg,var(--accent),var(--accent-2))" />
+                <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{t("ui.autoTeam")}</span><span className="muted block truncate text-xs">{t("ui.autoTeamHint")}</span></span>
+              </button>
+            </li>
+            {agents.filter((a) => !ql || a.name.toLowerCase().includes(ql)).slice(0, allAgents || ql ? undefined : 5).map((a) => {
+              const last = lastFor.get(a.id);
+              return (
+                <li key={a.id}>
+                  <button type="button" className={`list-row ${taskAgent === a.id ? "active" : ""}`} onClick={() => pickAgent(a.id)} aria-current={taskAgent === a.id ? "true" : undefined}>
+                    <Avatar name={a.name} emoji={a.avatar} color={a.color} live={last?.live} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1"><span className="truncate text-sm font-medium">{a.name}</span><span className="muted ml-auto text-[11px]">{fmtAgo(last?.at)}</span></span>
+                      <span className="muted block truncate text-xs">{last?.text ?? a.description ?? a.role}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {!ql && agents.length > 5 && (
+              <li><button type="button" className="btn-ghost w-full justify-start text-xs muted" aria-expanded={allAgents} onClick={() => setAllAgents(!allAgents)}>
+                <Icon name="chevronDown" size={14} className={allAgents ? "rotate-180" : ""} />{allAgents ? t("ui.showLess") : t("ui.showAll", { n: agents.length })}</button></li>
+            )}
+          </ul>
+        )}
+        <h2 className="muted px-2 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider">{t("sidebar.chats")}</h2>
+        <ul aria-label={t("sidebar.chats")} className="space-y-0.5">
+          {convs.isPending && <li className="px-2"><span className="spinner" aria-hidden="true" /></li>}
+          {convs.data?.conversations.length === 0 && <li className="muted px-2 text-sm">{t("sidebar.noChats")}</li>}
+          {convs.data?.conversations.map((c) => (
+            <li key={c.id} className={`group list-row !py-1 ${c.id === active && loc.pathname === "/" ? "active" : ""}`}>
+              <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" aria-current={c.id === active ? "true" : undefined} onClick={() => pick(c.id)}>
+                <Icon name="chat" size={15} className="muted" />
+                <span className="min-w-0 flex-1 truncate text-sm">{c.title}</span>
+                <span className="muted text-[11px] group-hover:hidden">{fmtAgo(c.updated_at)}</span>
+              </button>
+              <span className="hidden gap-0.5 group-focus-within:flex group-hover:flex">
+                <button type="button" className="icon-btn !h-7 !w-7" aria-label={`${t("common.rename")}: ${c.title}`}
+                  onClick={() => { const title = window.prompt(t("sidebar.renamePrompt"), c.title); if (title && title.trim()) rename.mutate({ id: c.id, title: title.trim() }); }}><Icon name="edit" size={14} /></button>
+                <button type="button" className="icon-btn !h-7 !w-7 hover:!text-danger" aria-label={`${t("common.delete")}: ${c.title}`}
+                  onClick={() => { if (window.confirm(t("common.confirmDelete"))) remove.mutate(c.id); }}><Icon name="trash" size={14} /></button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="flex items-center gap-2 border-t border-line px-3 py-2 text-sm">
+        <Icon name="globe" size={15} className="muted" />
+        <label className="sr-only" htmlFor="lang-select">{t("sidebar.language")}</label>
+        <select id="lang-select" className="input !py-1" value={lang} onChange={(e) => setLang(e.target.value === "te" ? "te" : "en")}>
+          <option value="en">English</option>
+          <option value="te">తెలుగు</option>
+        </select>
+      </div>
     </div>
   );
 }
 
-function TopLinks() {
+function ModelPicker() {
   const { t } = useTranslation();
-  const setSidebar = useUi((s) => s.setSidebar);
-  const pending = useQuery({ queryKey: ["v1", "approvals", "pending"], queryFn: () => approvalsV1.all("pending"), refetchInterval: 10000 });
-  const n = pending.data?.items.length ?? 0;
-  const links = ROUTES.filter((r) => !r.bottom && r.path !== "/");
+  const qc = useQueryClient();
+  const setConversation = useUi((s) => s.setConversation);
+  const a = useQuery({ queryKey: ["agents"], queryFn: api.agents.list, retry: false });
+  const sel = useMutation({
+    mutationFn: api.agents.select,
+    onSuccess: () => { setConversation(null); void qc.invalidateQueries({ queryKey: ["agents"] }); void qc.invalidateQueries({ queryKey: ["conversations"] }); },
+  });
+  if (!a.data || a.data.agents.length === 0) return null;
   return (
-    <nav aria-label={t("nav.more")} className="grid grid-cols-2 gap-1 text-sm">
-      {links.map((r) => (
-        <NavLink key={r.path} to={r.path} onClick={() => setSidebar(false)}
-          className={({ isActive }) => `flex items-center gap-1.5 rounded-lg px-2 py-1 ${isActive ? "bg-glass ring-1 ring-line" : "hover:bg-glass"}`}>
-          <span aria-hidden="true">{r.icon}</span>{t(`nav.${r.key}`)}
-          {r.key === "approvals" && n > 0 && <span className="badge ml-auto" aria-label={`${n}`}>{n}</span>}
-        </NavLink>
-      ))}
-    </nav>
-  );
-}
-
-function Prefs() {
-  const { t } = useTranslation();
-  const { theme, setTheme, lang, setLang } = useUi();
-  return (
-    <div className="flex gap-2 border-t border-line pt-3 text-sm">
-      <button type="button" className="btn flex-1 justify-center" aria-label={`${t("sidebar.theme")}: ${theme === "dark" ? t("sidebar.dark") : t("sidebar.light")}`} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-        {theme === "dark" ? "☾" : "☀"} {theme === "dark" ? t("sidebar.dark") : t("sidebar.light")}
-      </button>
-      <label className="sr-only" htmlFor="lang-select">{t("sidebar.language")}</label>
-      <select id="lang-select" className="input flex-1" value={lang} onChange={(e) => setLang(e.target.value === "te" ? "te" : "en")}>
-        <option value="en">English</option>
-        <option value="te">తెలుగు</option>
+    <>
+      <label className="sr-only" htmlFor="model-picker">{t("ui.model")}</label>
+      <select id="model-picker" className="input !w-auto max-w-[220px] !py-1.5 text-xs" value={a.data.active} disabled={sel.isPending}
+        onChange={(e) => sel.mutate(e.target.value)} title={t("ui.modelHint")}>
+        {a.data.agents.map((x) => <option key={x.id} value={x.id}>{x.name}{x.model ? ` · ${x.model}` : x.provider ? ` · ${x.provider}` : ""}</option>)}
       </select>
-    </div>
+    </>
+  );
+}
+
+function TopBar() {
+  const { t } = useTranslation();
+  const loc = useLocation();
+  const { panel, setPanel, setSidebar, setPalette } = useUi();
+  const items = useActivity((s) => s.items);
+  const controlling = items.some((x) => CONTROL_TOOL.test(x.tool) && x.status === "running");
+  const route = ROUTES.find((r) => r.path !== "/" && loc.pathname.startsWith(r.path));
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
+      <button type="button" className="icon-btn md:hidden" aria-label={t("nav.openMenu")} onClick={() => setSidebar(true)}><Icon name="menu" /></button>
+      <div className="min-w-0 flex-1 truncate font-semibold">{route ? t(`nav.${route.key}`) : <ModelPicker />}</div>
+      {controlling && (
+        <button type="button" className="badge control-banner hidden font-semibold sm:inline-flex" onClick={() => setPanel("computer")}>
+          <span className="live-dot h-2 w-2 rounded-full" aria-hidden="true" />{t("ui.aiControlling")}
+        </button>
+      )}
+      <button type="button" className={`btn btn-sm ${panel === "computer" ? "!border-accent" : ""}`} aria-pressed={panel === "computer"} onClick={() => setPanel(panel === "computer" ? null : "computer")} title={`${t("ui.screen")} (Ctrl+.)`}>
+        <Icon name="monitor" size={15} /><span className="hidden sm:inline">{t("ui.screen")}</span>
+      </button>
+      <button type="button" className={`icon-btn ${panel === "task" ? "!text-accent" : ""}`} aria-pressed={panel === "task"} aria-label={t("ui.taskPanel")} title={t("ui.taskPanel")} onClick={() => setPanel(panel === "task" ? null : "task")}>
+        <Icon name="panel" />
+      </button>
+      <NotificationBell />
+      <button type="button" className="btn btn-sm hidden sm:inline-flex" onClick={() => setPalette(true)} aria-label={t("palette.title")}><Icon name="search" size={14} /><span className="kbd">Ctrl K</span></button>
+    </header>
   );
 }
 
 function BottomNav() {
   const { t } = useTranslation();
+  const n = usePendingCount();
   return (
-    <nav aria-label={t("nav.main")} className="flex gap-1 overflow-x-auto border-t border-line bg-panel px-2 py-1 backdrop-blur">
-      {[ROUTES[0]!, ...ROUTES.filter((r) => r.bottom)].map((r) => (
+    <nav aria-label={t("ui.quickNav")} className="flex justify-around border-t border-line bg-bg2 px-1 py-1 md:hidden">
+      {ROUTES.filter((r) => r.bottom).map((r) => (
         <NavLink key={r.path} to={r.path} end={r.path === "/"}
-          className={({ isActive }) => `flex min-w-[64px] flex-col items-center rounded-lg px-2 py-1 text-[11px] ${isActive ? "bg-glass text-accent" : "muted hover:bg-glass"}`}>
-          <span aria-hidden="true" className="text-base">{r.icon}</span>
+          className={({ isActive }) => `relative flex min-w-[56px] flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[11px] ${isActive ? "accent-text font-semibold" : "muted"}`}>
+          <Icon name={r.icon} size={19} />
           <span>{t(`nav.${r.key}`)}</span>
+          {r.key === "approvals" && n > 0 && <span className="count absolute right-2 top-0">{n}</span>}
         </NavLink>
       ))}
     </nav>
   );
 }
 
-interface Command { id: string; label: string; run: () => void }
+interface Command { id: string; label: string; icon: string; hint?: string; run: () => void }
 
 export function CommandPalette() {
   const { t } = useTranslation();
   const open = useUi((s) => s.paletteOpen);
   const setOpen = useUi((s) => s.setPalette);
-  const { theme, setTheme, lang, setLang, setConversation } = useUi();
+  const { theme, setTheme, lang, setLang, setConversation, setPanel, setChatMode, setHelp } = useUi();
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
-  const listRef = useRef<HTMLUListElement>(null);
 
   const commands: Command[] = useMemo(() => [
-    { id: "new", label: t("sidebar.newChat"), run: () => { void api.conversations.create().then((c) => { setConversation(c.id); nav("/"); }); } },
-    ...ROUTES.map((r) => ({ id: r.path, label: `${r.icon} ${t(`nav.${r.key}`)}`, run: () => nav(r.path) })),
-    { id: "theme", label: t("palette.toggleTheme"), run: () => setTheme(theme === "dark" ? "light" : "dark") },
-    { id: "lang", label: `${t("palette.switchLang")} (${lang === "en" ? "తెలుగు" : "English"})`, run: () => setLang(lang === "en" ? "te" : "en") },
-  ], [t, nav, theme, setTheme, lang, setLang, setConversation]);
+    { id: "new", icon: "plus", label: t("sidebar.newChat"), hint: "Alt N", run: () => { void api.conversations.create().then((c) => { setConversation(c.id); nav("/"); }); } },
+    { id: "task", icon: "tasks", label: t("ui.newTask"), run: () => { setChatMode("task"); nav("/"); } },
+    { id: "screen", icon: "monitor", label: t("ui.openScreen"), hint: "Ctrl .", run: () => setPanel("computer") },
+    ...ROUTES.map((r) => ({ id: r.path, icon: r.icon, label: t(`nav.${r.key}`), run: () => nav(r.path) })),
+    { id: "theme", icon: theme === "dark" ? "sun" : "moon", label: t("palette.toggleTheme"), run: () => setTheme(theme === "dark" ? "light" : "dark") },
+    { id: "lang", icon: "globe", label: `${t("palette.switchLang")} (${lang === "en" ? "తెలుగు" : "English"})`, run: () => setLang(lang === "en" ? "te" : "en") },
+    { id: "help", icon: "keyboard", label: t("ui.shortcuts"), hint: "Ctrl /", run: () => setHelp(true) },
+  ], [t, nav, theme, setTheme, lang, setLang, setConversation, setPanel, setChatMode, setHelp]);
 
   const filtered = commands.filter((c) => c.label.toLowerCase().includes(q.toLowerCase()));
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen(!useUi.getState().paletteOpen); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [setOpen]);
   useEffect(() => { setIdx(0); }, [q, open]);
-
   const choose = (c: Command | undefined) => { if (!c) return; setOpen(false); setQ(""); c.run(); };
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50" />
-        <Dialog.Content className="fixed left-1/2 top-[12vh] z-50 w-[min(560px,calc(100vw-32px))] -translate-x-1/2 rounded-tm border border-line bg-bg2 p-3 shadow-tm" aria-describedby={undefined}>
+        <Dialog.Content className="fixed left-1/2 top-[12vh] z-50 w-[min(600px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-tm border border-line bg-bg2 shadow-tm" aria-describedby={undefined}>
           <Dialog.Title className="sr-only">{t("palette.title")}</Dialog.Title>
-          <input
-            autoFocus
-            className="input"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="palette-list"
-            aria-activedescendant={filtered[idx] ? `cmd-${idx}` : undefined}
-            aria-label={t("palette.title")}
-            placeholder={t("palette.placeholder")}
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") { e.preventDefault(); setIdx((i) => Math.min(filtered.length - 1, i + 1)); }
-              else if (e.key === "ArrowUp") { e.preventDefault(); setIdx((i) => Math.max(0, i - 1)); }
-              else if (e.key === "Enter") { e.preventDefault(); choose(filtered[idx]); }
-            }}
-          />
-          <ul id="palette-list" role="listbox" ref={listRef} className="mt-2 max-h-80 overflow-y-auto">
+          <div className="flex items-center gap-2 border-b border-line px-3">
+            <Icon name="search" className="muted" />
+            <input autoFocus className="w-full bg-transparent py-3 text-sm outline-none" role="combobox" aria-expanded="true" aria-controls="palette-list"
+              aria-activedescendant={filtered[idx] ? `cmd-${idx}` : undefined} aria-label={t("palette.title")} placeholder={t("palette.placeholder")} value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") { e.preventDefault(); setIdx((i) => Math.min(filtered.length - 1, i + 1)); }
+                else if (e.key === "ArrowUp") { e.preventDefault(); setIdx((i) => Math.max(0, i - 1)); }
+                else if (e.key === "Enter") { e.preventDefault(); choose(filtered[idx]); }
+              }} />
+          </div>
+          <ul id="palette-list" role="listbox" className="max-h-[60vh] overflow-y-auto p-2">
             {filtered.length === 0 && <li className="muted p-2 text-sm">{t("palette.noResults")}</li>}
             {filtered.map((c, i) => (
               <li key={c.id} id={`cmd-${i}`} role="option" aria-selected={i === idx}
-                className={`cursor-pointer rounded-lg px-2 py-1.5 text-sm ${i === idx ? "bg-glass ring-1 ring-accent" : ""}`}
-                onMouseEnter={() => setIdx(i)} onClick={() => choose(c)}>{c.label}</li>
+                className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${i === idx ? "bg-[var(--hover)]" : ""}`}
+                onMouseEnter={() => setIdx(i)} onClick={() => choose(c)}>
+                <Icon name={c.icon} size={16} className="muted" /><span className="flex-1">{c.label}</span>{c.hint && <span className="kbd">{c.hint}</span>}
+              </li>
             ))}
           </ul>
         </Dialog.Content>
@@ -179,38 +317,111 @@ export function CommandPalette() {
   );
 }
 
+function ShortcutsHelp() {
+  const { t } = useTranslation();
+  const open = useUi((s) => s.helpOpen);
+  const setOpen = useUi((s) => s.setHelp);
+  const rows: [string, string][] = [
+    ["Ctrl K", t("palette.title")], ["Ctrl Space", t("ui.kVoice")], ["Alt N", t("sidebar.newChat")], ["Ctrl .", t("ui.kScreen")],
+    ["Ctrl B", t("ui.kSidebar")], ["Ctrl /", t("ui.shortcuts")], ["Enter", t("chat.send")], ["Shift Enter", t("ui.kNewline")], ["Esc", t("ui.kClose")],
+  ];
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50" />
+        <Dialog.Content className="fixed left-1/2 top-[15vh] z-50 w-[min(440px,calc(100vw-32px))] -translate-x-1/2 rounded-tm border border-line bg-bg2 p-5 shadow-tm" aria-describedby={undefined}>
+          <Dialog.Title className="mb-3 text-lg font-bold">{t("ui.shortcuts")}</Dialog.Title>
+          <dl className="space-y-2 text-sm">
+            {rows.map(([k, v]) => <div key={k} className="flex items-center justify-between gap-4"><dt>{v}</dt><dd><span className="kbd">{k}</span></dd></div>)}
+          </dl>
+          <Dialog.Close className="btn mt-4 w-full">{t("common.close")}</Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function useGlobalKeys() {
+  const nav = useNavigate();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = useUi.getState();
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === "k") { e.preventDefault(); s.setPalette(!s.paletteOpen); }
+      else if ((e.ctrlKey || e.metaKey) && k === "/") { e.preventDefault(); s.setHelp(!s.helpOpen); }
+      else if ((e.ctrlKey || e.metaKey) && k === ".") { e.preventDefault(); s.setPanel(s.panel === "computer" ? null : "computer"); }
+      else if ((e.ctrlKey || e.metaKey) && k === "b") { e.preventDefault(); s.setSidebar(!s.sidebarOpen); listToggle(); }
+      else if (e.altKey && k === "n") {
+        e.preventDefault();
+        void api.conversations.create().then((c) => { s.setConversation(c.id); nav("/"); }).catch(() => undefined);
+      } else if (e.key === "Escape" && s.panel && !s.paletteOpen && !s.helpOpen) s.setPanel(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [nav]);
+}
+
+let listToggle: () => void = () => undefined;
+
+/** Shown when the window has no local session cookie (opened outside the desktop window / bootstrap link used). */
+function SessionGate() {
+  const { t } = useTranslation();
+  return (
+    <div className="grid h-full place-items-center bg-bg p-6 text-center">
+      <div className="max-w-md">
+        <div className="mb-6 flex justify-center"><BrandLockup width={220} /></div>
+        <h1 className="text-xl font-bold">{t("ui.sessionTitle")}</h1>
+        <p className="muted mt-2 text-sm">{t("ui.sessionBody")}</p>
+        <button type="button" className="btn-primary mt-5" onClick={() => window.location.reload()}>{t("ui.reload")}</button>
+      </div>
+    </div>
+  );
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const open = useUi((s) => s.sidebarOpen);
   const setSidebar = useUi((s) => s.setSidebar);
-  const setPalette = useUi((s) => s.setPalette);
+  const panel = useUi((s) => s.panel);
+  const setPanel = useUi((s) => s.setPanel);
+  const [listHidden, setListHidden] = useState(false);
+  listToggle = () => setListHidden((h) => !h);
+  useGlobalKeys();
+  const session = useQuery({ queryKey: ["conversations", ""], queryFn: () => api.conversations.list(""), retry: false });
+  if (session.error instanceof ApiError && session.error.status === 401) return <SessionGate />;
   return (
-    <div className="flex h-full flex-col md:grid md:grid-cols-[280px_1fr]">
+    <div className="flex h-full overflow-hidden bg-bg">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded focus:bg-bg2 focus:p-2">{t("app.skip")}</a>
-      {open && <div className="fixed inset-0 z-20 bg-black/40 md:hidden" onClick={() => setSidebar(false)} aria-hidden="true" />}
+      <aside className="hidden w-[60px] shrink-0 border-r border-line bg-[var(--rail)] md:block">
+        <Rail />
+      </aside>
+      {open && <div className="fixed inset-0 z-20 bg-black/50 md:hidden" onClick={() => setSidebar(false)} aria-hidden="true" />}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 w-[280px] border-r border-line bg-panel p-3 backdrop-blur-xl transition-transform md:static md:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}
-        aria-label={t("sidebar.chats")}
+        className={`fixed inset-y-0 left-0 z-30 w-[290px] border-r border-line bg-bg2 transition-transform md:static md:z-auto md:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"} ${listHidden ? "md:hidden" : "md:w-[280px]"}`}
+        aria-label={t("ui.teammatesAndChats")}
       >
-        <div className="mb-3 flex items-center gap-2">
-          <div className="grid h-8 w-8 place-items-center rounded-[10px] font-extrabold text-ink" style={{ background: "linear-gradient(135deg, var(--accent), var(--accent-2))" }} aria-hidden="true">TM</div>
-          <div className="flex-1 leading-tight"><div className="font-bold">{t("app.name")}</div><div className="muted text-xs">{t("app.tagline")}</div></div>
-          <span className="hidden md:block"><NotificationBell /></span>
-          <button type="button" className="btn btn-sm md:hidden" aria-label={t("nav.closeMenu")} onClick={() => setSidebar(false)}>✕</button>
-        </div>
-        <div className="h-[calc(100%-48px)]"><Sidebar /></div>
+        <ContextList />
       </aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-2 border-b border-line px-3 py-2 md:hidden">
-          <button type="button" className="btn btn-sm" aria-label={t("nav.openMenu")} onClick={() => setSidebar(true)}>☰</button>
-          <span className="font-bold">{t("app.name")}</span>
-          <span className="ml-auto"><NotificationBell /></span>
-          <button type="button" className="btn btn-sm" onClick={() => setPalette(true)} aria-label={t("palette.title")}>⌘K</button>
-        </header>
-        <main id="main" className="min-h-0 flex-1 overflow-y-auto" tabIndex={-1}>{children}</main>
+        <TopBar />
+        <div className="flex min-h-0 flex-1">
+          <main id="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto" tabIndex={-1}>{children}</main>
+          {panel && (
+            <>
+              <div className="fixed inset-0 z-20 bg-black/50 xl:hidden" onClick={() => setPanel(null)} aria-hidden="true" />
+              <aside className="fixed inset-y-0 right-0 z-30 w-[min(480px,100vw)] border-l border-line bg-bg2 xl:static xl:z-auto xl:w-[460px] 2xl:w-[540px]"
+                aria-label={panel === "computer" ? t("ui.computer") : t("ui.taskPanel")}>
+                <Suspense fallback={<div className="p-4"><span className="spinner" /></div>}>
+                  {panel === "computer" ? <ComputerPanel /> : <TaskPanel />}
+                </Suspense>
+              </aside>
+            </>
+          )}
+        </div>
         <BottomNav />
       </div>
       <CommandPalette />
+      <ShortcutsHelp />
     </div>
   );
 }
