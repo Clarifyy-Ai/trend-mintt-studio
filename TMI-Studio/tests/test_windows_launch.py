@@ -93,8 +93,8 @@ def test_downloads_are_blocked_under_pytest():
 def test_installer_script_names_and_shortcuts():
     iss = (Path(__file__).resolve().parents[1] / "installer" / "TMIStudio.iss").read_text(encoding="utf-8")
     assert "OutputBaseFilename=TrendMinttStudio-Setup-{#AppVersion}" in iss
-    desktop = next(line for line in iss.splitlines() if "desktopicon" in line and line.strip().startswith("Name:"))
-    assert "Flags: checked" in desktop
+    desktop = next(line for line in iss.splitlines() if line.strip().startswith('Name: "desktopicon"'))
+    assert "unchecked" not in desktop
     assert "{group}\\{#AppName}" in iss
     assert "PrivilegesRequired=lowest" in iss
 
