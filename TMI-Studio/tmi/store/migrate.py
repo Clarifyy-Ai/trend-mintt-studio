@@ -8,7 +8,17 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import Engine
 
-MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+def _migrations_dir() -> Path:
+    """Alembic needs the migration files on disk, including inside a frozen build."""
+    here = Path(__file__).resolve().parent / "migrations"
+    if (here / "env.py").is_file() or (here / "script.py.mako").is_file():
+        return here
+    from tmi.paths import resource_path
+
+    return resource_path("tmi", "store", "migrations")
+
+
+MIGRATIONS_DIR = _migrations_dir()
 
 
 def alembic_config(url: str | None = None) -> Config:

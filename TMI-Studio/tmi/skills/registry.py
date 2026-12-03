@@ -759,7 +759,7 @@ _default_lock = threading.Lock()
 
 
 def builtin_skills_dir() -> Path | None:
-    p = paths.project_root() / "skills"
+    p = paths.resource_path("skills")
     return p if p.is_dir() else None
 
 

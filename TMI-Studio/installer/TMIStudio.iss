@@ -1,5 +1,5 @@
 ; Inno Setup script for TMI Studio (per-user install, no admin).
-; Build with: .venv\Scripts\python.exe tools\build_installer.py
+; Build with: .venv\Scripts\python.exe tools\build_windows_release.py
 #define AppName "TMI Studio"
 #ifndef AppVersion
   #define AppVersion "0.6.0"
@@ -20,7 +20,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=
 DisableProgramGroupPage=yes
 OutputDir=..\releases
-OutputBaseFilename=TMI-Studio-Setup-{#AppVersion}
+OutputBaseFilename=TrendMinttStudio-Setup-{#AppVersion}
 SetupIconFile=..\brand\trend_mintt_icon.ico
 UninstallDisplayIcon={app}\trend_mintt_icon.ico
 Compression=lzma2
@@ -29,16 +29,16 @@ WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\brand\trend_mintt_icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\trend_mintt_icon.ico"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\trend_mintt_icon.ico"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\trend_mintt_icon.ico"; Tasks: desktopicon
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\trend_mintt_icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent

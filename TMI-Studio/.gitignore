@@ -44,3 +44,5 @@ dist-*/
 *.whl
 node_modules/
 frontend/dist/
+tmi/web/dist/
+packaging/playwright-browsers/

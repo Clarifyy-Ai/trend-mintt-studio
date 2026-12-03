@@ -24,11 +24,14 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from tmi.config import KEY_NAMES, load_settings, parse_env_text, save_settings_values, settings_env_path, write_env_file
+from tmi.paths import resource_path
 from tmi.redact import mask, redact
 from tmi.web import v1 as _v1
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-DIST_DIR = Path(__file__).resolve().parent / "dist"
+# Source checkout and the PyInstaller bundle both work. The install directory
+# does not contain these files; they travel inside the frozen payload.
+STATIC_DIR = resource_path("tmi", "web", "static")
+DIST_DIR = resource_path("tmi", "web", "dist")
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}
 MEDIA_ROOTS = {"episodes", "video_projects", "chat_files", "input_center", "universal_outputs", "media"}
 SESSION_COOKIE = "tmi_local_session"

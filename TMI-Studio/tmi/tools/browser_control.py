@@ -33,6 +33,12 @@ from tmi.redact import redact
 
 log = logging.getLogger(__name__)
 
+
+def _missing_browser(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return ("executable doesn't exist" in text or "browser is not installed" in text
+            or "please run the following command" in text or "playwright install" in text)
+
 # ---- limits --------------------------------------------------------------------
 ACTION_TIMEOUT_MS = 15_000
 NAV_TIMEOUT_MS = 30_000
@@ -354,6 +360,11 @@ class BrowserSession:
         self._next_ref = 1
         self._lock = threading.Lock()
 
+    def _launch_context(self):
+        return self._pw.chromium.launch_persistent_context(
+            str(self.profile_dir), headless=self.headless, viewport={"width": 1280, "height": 860},
+            accept_downloads=False, args=["--disable-features=Translate"])
+
     # -- lifecycle (worker thread only) --
     def _ensure(self):
         if self._ctx is not None:
@@ -369,13 +380,29 @@ class BrowserSession:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
-            raise BrowserError("Playwright is not installed. Run: pip install playwright && python -m playwright install chromium") from None
+            from tmi.browser_setup import install_help
+            raise BrowserError(install_help("playwright")) from None
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         if self._pw is None:
             self._pw = sync_playwright().start()
-        self._ctx = self._pw.chromium.launch_persistent_context(
-            str(self.profile_dir), headless=self.headless, viewport={"width": 1280, "height": 860},
-            accept_downloads=False, args=["--disable-features=Translate"])
+        try:
+            self._ctx = self._launch_context()
+        except Exception as exc:
+            if not _missing_browser(exc):
+                raise
+            from tmi.browser_setup import ensure_chromium
+            result = ensure_chromium(ignore_bundled=True)
+            if not result.get("ok"):
+                raise BrowserError(result.get("detail") or "Chromium is not available.") from None
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            self._pw = sync_playwright().start()
+            try:
+                self._ctx = self._launch_context()
+            except Exception as retry_exc:
+                raise BrowserError(redact(_clip(f"Chromium is still unavailable: {retry_exc}", 400))) from None
         self._ctx.set_default_timeout(ACTION_TIMEOUT_MS)
         self._ctx.set_default_navigation_timeout(NAV_TIMEOUT_MS)
         self._ctx.route("**/*", self._route_request)

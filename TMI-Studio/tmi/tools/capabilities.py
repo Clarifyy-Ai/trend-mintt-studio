@@ -177,11 +177,11 @@ def check(request_text: str, mode: str | None = None, settings=None, *, intents:
             pw = playwright_installed() if has_playwright is None else has_playwright
             cr = (chromium_installed() if pw else False) if has_chromium is None else has_chromium
             if not pw:
-                missing.append({"type": "install", "name": "playwright",
-                                "how_to_fix": "Can't control a browser yet — run: pip install playwright && python -m playwright install chromium"})
+                from tmi.browser_setup import install_help
+                missing.append({"type": "install", "name": "playwright", "how_to_fix": install_help("playwright")})
             elif not cr:
-                missing.append({"type": "install", "name": "chromium",
-                                "how_to_fix": "Can't control a browser yet — run: python -m playwright install chromium"})
+                from tmi.browser_setup import install_help
+                missing.append({"type": "install", "name": "chromium", "how_to_fix": install_help("chromium")})
             _need_llm(missing, settings, has_ollama)
         elif intent in ("code_fix", "chat"):
             _need_llm(missing, settings, has_ollama)

@@ -9,6 +9,9 @@ from pathlib import Path
 
 
 def main() -> int:
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     home = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "TrendMinttStudio"
@@ -43,6 +46,19 @@ def main() -> int:
         sys.excepthook = _hook
     except OSError:
         pass
+    try:
+        from tmi.browser_setup import apply_browser_env, chromium_present, start_browser_setup
+
+        browser_root = apply_browser_env()
+        auto = (getattr(sys, "frozen", False) and os.environ.get("TMI_WEB_HEADLESS") != "1"
+                and os.environ.get("TMI_SKIP_BROWSER_SETUP") != "1")
+        if auto and not chromium_present(browser_root):
+            start_browser_setup()
+    except Exception:
+        try:
+            (log_dir / "browser_setup.log").write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
     try:
         from tmi.webapp import main as web_main
 

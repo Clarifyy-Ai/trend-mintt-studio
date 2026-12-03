@@ -1,7 +1,8 @@
 """Launch the Trend Mintt Studio web UI in a desktop window.
 
 Usage: python -m tmi.webapp [--browser] [--port N]
-Starts uvicorn on 127.0.0.1 (random free port) and opens a pywebview window.
+Starts uvicorn on 127.0.0.1:8765 when that port is free (otherwise another free port)
+and opens a pywebview window.
 Falls back to the default browser when pywebview is unavailable.
 """
 
@@ -15,12 +16,84 @@ import urllib.request
 import webbrowser
 
 HOST = "127.0.0.1"
+PREFERRED_PORT = 8765
+
+
+class PortBusy(RuntimeError):
+    """The caller asked for a port that is already taken."""
 
 
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((HOST, 0))
         return sock.getsockname()[1]
+
+
+def can_bind(port: int, host: str = HOST) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def choose_port(requested: int = 0, *, host: str = HOST, bind=can_bind, reserve=free_port) -> int:
+    """Use 8765 when it is free. A requested busy port is an error; the default picks another."""
+    if requested:
+        if bind(requested, host):
+            return requested
+        raise PortBusy(
+            f"Port {requested} is already in use on {host}. "
+            "Close the other copy of Trend Mintt Studio, or start again without a fixed port."
+        )
+    if bind(PREFERRED_PORT, host):
+        return PREFERRED_PORT
+    alt = reserve()
+    _startup_note(f"Port {PREFERRED_PORT} is in use; listening on {alt} instead.")
+    return alt
+
+
+def _startup_note(message: str) -> None:
+    try:
+        from tmi.paths import data_dir
+
+        log = data_dir() / "logs" / "startup.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(message + "\n")
+    except OSError:
+        pass
+
+
+def _ensure_stdio() -> None:
+    """A windowed executable has no console, so stdout and stderr may be None."""
+    import os
+    import sys
+
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+
+def _tell_user(message: str, *, dialog: bool) -> None:
+    import sys
+
+    _ensure_stdio()
+    try:
+        print(message, file=sys.stderr)
+    except Exception:
+        pass
+    _startup_note(message)
+    if not dialog:
+        return
+    try:
+        import tkinter.messagebox
+
+        tkinter.messagebox.showerror("Trend Mintt Studio", message)
+    except Exception:
+        pass
 
 
 _MIC_HOOKED: set = set()
@@ -58,18 +131,11 @@ def allow_local_microphone(window, origin: str) -> bool:
 
 
 def start_server(port: int):
-    import os
-    import sys
-
     import uvicorn
 
     from tmi.web.server import create_app
 
-    # A windowed (no-console) exe has no stdout/stderr; uvicorn's log setup needs them.
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    _ensure_stdio()
 
     app = create_app()
     app.state.allowed_port = port  # DNS-rebinding guard: Host must name this exact port
@@ -96,7 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headless", action="store_true", help="Serve only; open no window or browser (testing)")
     parser.add_argument("--background", action="store_true", help="Start hidden in the tray (start with Windows)")
     args = parser.parse_args(argv)
-    server, thread, url = start_server(args.port or free_port())
+    _ensure_stdio()
+    try:
+        port = choose_port(args.port)
+    except PortBusy as exc:
+        _tell_user(str(exc), dialog=not args.headless)
+        return 2
+    server, thread, url = start_server(port)
+    _startup_note("listening " + url.split("?", 1)[0])
     webview = None
     if args.headless:
         # Install verification / tools: open this link once. A pinned `Authorization: Bearer $TMI_WEB_TOKEN`
