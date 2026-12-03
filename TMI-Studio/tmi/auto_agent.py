@@ -693,6 +693,93 @@ def mcp_tools(settings) -> list:
     return out
 
 
+def _desk_tools() -> list:
+    """Local render plans, ElevenLabs reads, and the generic REST call."""
+
+    def video_plan(studio, run, args):
+        from tmi.tools.desk_actions import inside_data, plan_for
+        try:
+            source = str(inside_data(studio.settings.data_dir, str(args.get("source") or "")))
+            dest = str(inside_data(studio.settings.data_dir, str(args.get("dest") or "")))
+            extra = {k: v for k, v in args.items() if k not in ("operation", "source", "dest")}
+            argv = plan_for(str(args.get("operation") or ""), source, dest, **extra)
+        except (ValueError, KeyError, TypeError) as exc:
+            return {"error": str(exc)}
+        return {"argv": argv[3:], "detail": "Plan ready. Call video_render to run it. Files stay in the data folder."}
+
+    def video_render(studio, run, args):
+        import shutil
+        import subprocess
+        from tmi.tools.desk_actions import inside_data, plan_for, run_plan
+        if not shutil.which("ffmpeg"):
+            return {"error": "ffmpeg is not on PATH. Video tools stay off until it is installed."}
+        try:
+            source = str(inside_data(studio.settings.data_dir, str(args.get("source") or "")))
+            dest = str(inside_data(studio.settings.data_dir, str(args.get("dest") or "")))
+            extra = {k: v for k, v in args.items() if k not in ("operation", "source", "dest")}
+            argv = plan_for(str(args.get("operation") or ""), source, dest, **extra)
+        except (ValueError, KeyError, TypeError) as exc:
+            return {"error": str(exc)}
+
+        def cancel():
+            return bool(run.get("cancel"))
+
+        def popen(command):
+            return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        result = run_plan(argv, cancel, popen=popen)
+        result["dest"] = dest
+        return result
+
+    def eleven_voices(studio, run, args):
+        from tmi.eleven_api import list_voices
+        return list_voices(studio.settings, studio.transport)
+
+    def eleven_agents(studio, run, args):
+        from tmi.eleven_api import list_agents
+        return list_agents(studio.settings, studio.transport)
+
+    def eleven_url(studio, run, args):
+        from tmi.eleven_api import conversation_url
+        return conversation_url(studio.settings, studio.transport, str(args.get("agent_id") or ""))
+
+    def sync_record(studio, run, args):
+        from tmi.remote_store import RemoteStore
+        store = RemoteStore(studio.settings, studio.transport)
+        row = {"key": str(args.get("key") or "")[:80], "value": {"text": str(args.get("text") or "")[:500]}}
+        if not row["key"]:
+            return {"error": "key is required"}
+        return store.push("app_records", row)
+
+    def rest_call(studio, run, args):
+        from tmi.connections import rest_request
+        return {"__pause__": {"kind": "confirm", "title": "Call the REST connector",
+                              "detail": f"{args.get('method', 'GET')} {args.get('path', '')}",
+                              "action": {"do": "rest", "method": args.get("method", "GET"), "path": args.get("path", "")}}}
+
+    text = {"type": "string"}
+    num = {"type": "number"}
+    return [
+        AutoTool("video_plan", "Build an FFmpeg edit (trim, cut, concat, text, audio_replace, audio_mix, aspect, preset) for files inside the data folder. Does not render.",
+                 {"operation": text, "source": text, "dest": text, "start_s": num, "end_s": num, "text": text,
+                  "ratio": text, "preset": text, "audio": text, "second": text},
+                 ["operation", "source", "dest"], video_plan),
+        AutoTool("video_render", "Run that FFmpeg edit. Shows progress by finishing or cancelling when the run is cancelled. Local, no spend.",
+                 {"operation": text, "source": text, "dest": text, "start_s": num, "end_s": num, "text": text,
+                  "ratio": text, "preset": text, "audio": text, "second": text},
+                 ["operation", "source", "dest"], video_render),
+        AutoTool("eleven_voices", "List ElevenLabs voices. Needs ELEVENLABS_API_KEY. Does not spend.",
+                 {}, [], eleven_voices),
+        AutoTool("eleven_agents", "List ElevenLabs Conversational AI agents.", {}, [], eleven_agents),
+        AutoTool("eleven_conversation_url", "Ask ElevenLabs for a signed wss URL for one voice agent. This app does not host the microphone call.",
+                 {"agent_id": text}, ["agent_id"], eleven_url),
+        AutoTool("sync_record", "Copy one small JSON record to Supabase when sync is on. SQLite stays the local copy.",
+                 {"key": text, "text": text}, ["key", "text"], sync_record),
+        AutoTool("rest_request", "Call the configured HTTPS REST connector. Asks you before it sends.",
+                 {"method": text, "path": text}, ["path"], rest_call),
+    ]
+
+
 def tools_for(agent: dict, run: dict | None = None, studio=None) -> list:
     from tmi import agent_runtime
 
@@ -709,6 +796,8 @@ def tools_for(agent: dict, run: dict | None = None, studio=None) -> list:
     # Desktop control needs an explicit per-agent "desktop" grant (SECURITY_AUDIT S5), like terminal/browser/mcp.
     extra = EXTRA_TOOLS + (DESKTOP_TOOLS if "desktop" in grants and desktop_available() else [])
     out += [t for t in extra if t.name not in names]
+    names = {t.name for t in out}
+    out += [t for t in _desk_tools() if t.name not in names]
     if studio is not None and "mcp" in grants:
         names = {t.name for t in out}
         out += [t for t in mcp_tools(studio.settings) if t.name not in names]
@@ -759,6 +848,9 @@ def _execute_action(studio, run, action: dict, approval_id: str) -> dict:
     if do == "accept_edit":
         from tmi import code_workspace
         return code_workspace.execute_action(studio, run, action)
+    if do == "rest":
+        from tmi.connections import rest_request
+        return rest_request(studio.settings, studio.transport, str(action.get("method") or "GET"), str(action.get("path") or ""))
     raise ValueError(f"Unknown action {do}")
 
 
@@ -964,7 +1056,10 @@ def _create_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str
     transcript = [{"role": "system", "content": system}]
     transcript += [{"role": r["role"], "content": _clean(studio, _clip(r["content"], HISTORY_CHARS))} for r in history]
     transcript.append({"role": "user", "content": _clean(studio, text)})
-    cloud = agent["provider"]
+    from tmi.chat_brain import active_model, active_provider
+    chosen = active_provider(studio.settings)
+    cloud = chosen if studio.settings.provider_mode == "live" and studio.settings.key_set(
+        "OPENAI_API_KEY" if chosen == "openai" else "GEMINI_API_KEY") else agent["provider"]
     local = chat_approval in ("", "ollama") or prov.use_ollama_directly(studio.settings, cloud)
     authorized_code_root = None
     authorized_code_assist = None
@@ -979,7 +1074,9 @@ def _create_run(studio, agent: dict, conv_id: str, text: str, chat_approval: str
     except (ValueError, AttributeError):
         pass
     run = {"id": uuid.uuid4().hex[:12], "agent_id": agent["id"], "conv_id": conv_id,
-           "provider": "ollama" if local else cloud, "cloud": cloud, "chat_approval": "" if local else chat_approval,
+           "provider": "ollama" if local else cloud, "cloud": cloud,
+           "model": "" if local else active_model(studio.settings, cloud if cloud in ("openai", "gemini") else chosen),
+           "chat_approval": "" if local else chat_approval,
            "used_usd": 0.0, "turns": 0, "transcript": transcript, "queue": [], "pending": None,
            "steps": [], "media": [], "status": "running", "final": "", "notice": "", "error": "",
            "tokens": [], "stream_turn": 0, "cancel": False,
@@ -1018,7 +1115,9 @@ def _model_turn(studio, run, tools, final: bool) -> dict:
 
     from tmi.streaming import RunCancelled, StreamRedactor
 
-    agent = studio.db.get_agent(run["agent_id"])
+    agent = dict(studio.db.get_agent(run["agent_id"]))
+    if run.get("model"):
+        agent["model"] = run["model"]
     run.setdefault("tokens", [])
     run["stream_turn"] = run.get("stream_turn", 0) + 1
     turn = run["stream_turn"]

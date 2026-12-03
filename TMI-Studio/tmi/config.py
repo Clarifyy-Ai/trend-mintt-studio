@@ -32,6 +32,8 @@ KEY_NAMES = (
     "YOUTUBE_ACCESS_TOKEN",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
+    "SUPABASE_KEY",
+    "REST_API_KEY",
 )
 
 MODEL_ENV_NAMES = {
@@ -155,6 +157,9 @@ class Settings:
     ollama_model: str = "qwen2.5:7b"
     ollama_allow_remote: bool = False
     ollama_fallback: bool = True  # use local Ollama when no cloud key or the cloud call fails
+    chat_provider: str = "openai"  # openai | gemini; the model the desktop agent calls
+    supabase_url: str = ""
+    supabase_mode: str = "off"  # off | sync | primary
     connector_secrets: dict[str, str] = field(default_factory=dict)  # MCP_* values (vault; .env only as fallback)
     vault: object = field(default=None, repr=False, compare=False)  # tmi.vault.Vault holding KEY_NAMES + MCP_*
 
@@ -185,6 +190,9 @@ class Settings:
             "ollama_url": self.ollama_url,
             "ollama_model": self.ollama_model,
             "ollama_fallback": self.ollama_fallback,
+            "chat_provider": self.chat_provider,
+            "supabase_url": self.supabase_url,
+            "supabase_mode": self.supabase_mode,
         }
 
 
@@ -275,6 +283,9 @@ def load_settings(
         ollama_model=(merged.get("TMI_OLLAMA_MODEL", "") or "qwen2.5:7b").strip(),
         ollama_allow_remote=merged.get("TMI_OLLAMA_ALLOW_REMOTE", "").strip().lower() in ("1", "true", "yes"),
         ollama_fallback=merged.get("TMI_OLLAMA_FALLBACK", "1").strip().lower() not in ("0", "false", "no", "off"),
+        chat_provider=_chat_provider(merged, keys),
+        supabase_url=(merged.get("TMI_SUPABASE_URL") or "").strip(),
+        supabase_mode=_supabase_mode(merged.get("TMI_SUPABASE_MODE")),
         project_root=root,
         data_dir=chosen_data,
         provider_mode=mode,
@@ -290,6 +301,20 @@ def load_settings(
         connector_secrets={k: v for k, v in merged.items() if k.startswith("MCP_") and v},
         vault=vault,
     )
+
+
+def _supabase_mode(value: str | None) -> str:
+    mode = (value or "off").strip().lower()
+    return mode if mode in ("off", "sync", "primary") else "off"
+
+
+def _chat_provider(merged: dict[str, str], keys: dict[str, str]) -> str:
+    chosen = (merged.get("TMI_CHAT_PROVIDER") or "").strip().lower()
+    if chosen in ("openai", "gemini"):
+        return chosen
+    if keys.get("GEMINI_API_KEY") and not keys.get("OPENAI_API_KEY"):
+        return "gemini"
+    return "openai"
 
 
 def _auto_import_enabled() -> bool:

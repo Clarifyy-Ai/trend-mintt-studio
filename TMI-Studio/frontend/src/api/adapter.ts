@@ -29,6 +29,9 @@ export function toSettingsView(raw: Record<string, unknown>): SettingsView {
     models: (raw.models as Record<string, string>) ?? {},
     ollama_model: raw.ollama_model === undefined ? undefined : String(raw.ollama_model),
     ollama_fallback: raw.ollama_fallback === undefined ? undefined : Boolean(raw.ollama_fallback),
+    chat_provider: raw.chat_provider === undefined ? undefined : String(raw.chat_provider),
+    supabase_url: raw.supabase_url === undefined ? undefined : String(raw.supabase_url),
+    supabase_mode: raw.supabase_mode === undefined ? undefined : String(raw.supabase_mode),
     keys,
   };
 }
@@ -240,6 +243,8 @@ export const api = {
     selfTest: () => request<{ ok: boolean; at: string; checks: import("./types").ProductCheck[] }>("/api/product/self-test", { method: "POST" }),
     guide: () => request<{ markdown: string }>("/api/guide"),
     openLogs: () => request<{ path: string }>("/api/support/open-logs", { method: "POST" }),
+    validateKey: (body: { provider: string; model: string; api_key: string }) =>
+      request<{ ok: boolean; detail: string; saved?: boolean }>("/api/product/validate-key", { method: "POST", body }),
   },
   media: { list: (limit = 120) => request<{ media: MediaItem[] }>(`/api/media?limit=${limit}`).then((d) => d.media) },
   projects: {

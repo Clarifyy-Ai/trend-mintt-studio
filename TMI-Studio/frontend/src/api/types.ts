@@ -90,6 +90,9 @@ export interface SettingsView {
   models?: Record<string, string>;
   ollama_model?: string;
   ollama_fallback?: boolean;
+  chat_provider?: string;
+  supabase_url?: string;
+  supabase_mode?: string;
   /** Only the set/unset flag is kept; masked values from the server are dropped by the adapter. */
   keys: Record<string, KeyState>;
 }

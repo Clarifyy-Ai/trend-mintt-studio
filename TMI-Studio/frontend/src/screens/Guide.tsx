@@ -4,7 +4,10 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/adapter";
 import { Markdown, Screen } from "../components/common";
 
-const KEYS = ["OPENAI_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_KEY", "TAVILY_API_KEY"] as const;
+const MODELS = {
+  openai: ["gpt-6.2-astra", "gpt-5-nano", "gpt-4.1-nano"],
+  gemini: ["gemini-3.8-flash"],
+} as const;
 
 export function Welcome() {
   const nav = useNavigate();
@@ -13,14 +16,22 @@ export function Welcome() {
   const [step, setStep] = useState(0);
   const [budget, setBudget] = useState("5000");
   const [mode, setMode] = useState("mock");
-  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [brain, setBrain] = useState<"openai" | "gemini">("openai");
+  const [model, setModel] = useState<string>(MODELS.openai[0]);
+  const [apiKey, setApiKey] = useState("");
   const [note, setNote] = useState("");
   const save = useMutation({
     mutationFn: () => api.settings.save({
-      keys: Object.fromEntries(Object.entries(keys).filter(([, value]) => value.trim())),
       settings: { TMI_BUDGET_INR: budget.trim() || "5000", TMI_PROVIDER_MODE: mode },
     }),
-    onSuccess: () => setNote("Saved in the OS credential vault. Empty boxes were left unchanged."),
+    onSuccess: () => setNote("Budget saved."),
+  });
+  const validate = useMutation({
+    mutationFn: () => api.product.validateKey({ provider: brain, model, api_key: apiKey }),
+    onSuccess: (result) => {
+      setApiKey("");
+      setNote(result.detail);
+    },
   });
   const test = useMutation({ mutationFn: () => api.product.selfTest() });
   const finish = useMutation({
@@ -76,16 +87,29 @@ export function Welcome() {
         )}
         {step === 3 && (
           <>
-            <p>Keys are optional for mock mode. If you add one, it is stored in Windows Credential Manager (or the OS keyring), not in this guide and not in the git repository. Leave a box blank to keep the current value.</p>
-            {KEYS.map((name) => (
-              <label key={name} className="block text-sm">{name}
-                <input className="input mt-1 font-mono" type="password" autoComplete="off" value={keys[name] ?? ""}
-                  onChange={(e) => setKeys({ ...keys, [name]: e.target.value })} />
-              </label>
-            ))}
-            <button type="button" className="btn" onClick={() => save.mutate()} disabled={save.isPending}>Save keys and budget</button>
+            <p>Bring your own OpenAI or Gemini key. You pay that provider. The key is checked with one short test call, then stored in Windows Credential Manager or the OS keyring. It is not written into the repository or the guide. Leave this step if you only want mock mode.</p>
+            <label className="block text-sm">Provider
+              <select className="input mt-1" value={brain} onChange={(e) => {
+                const next = e.target.value === "gemini" ? "gemini" : "openai";
+                setBrain(next);
+                setModel(MODELS[next][0]);
+              }}>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+            </label>
+            <label className="block text-sm">Model
+              <select className="input mt-1" value={model} onChange={(e) => setModel(e.target.value)}>
+                {MODELS[brain].map((id) => <option key={id} value={id}>{id}</option>)}
+              </select>
+            </label>
+            <label className="block text-sm">API key
+              <input className="input mt-1 font-mono" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+            </label>
+            <button type="button" className="btn" onClick={() => validate.mutate()} disabled={validate.isPending || apiKey.length < 12}>Test and save key</button>
+            <button type="button" className="btn" onClick={() => save.mutate()} disabled={save.isPending}>Save budget only</button>
             {note && <p className="text-sm" role="status">{note}</p>}
-            {save.error && <p className="text-sm" role="alert">{String(save.error)}</p>}
+            {(save.error || validate.error) && <p className="text-sm" role="alert">{String(save.error || validate.error)}</p>}
           </>
         )}
         {step === 4 && (

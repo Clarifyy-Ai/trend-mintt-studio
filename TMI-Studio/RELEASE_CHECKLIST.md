@@ -26,6 +26,14 @@ It installs Python 3.11, Node, Inno Setup, and pinned FFmpeg, freezes the app, a
 - Render a short mock episode and confirm the bundled `ffmpeg.exe` is the one in the log.
 - Trigger a browser tool once and confirm Chromium either opens or shows a clear download error without closing the app.
 
+## Integrations in 0.7.0
+
+- OpenAI and Gemini key checks are real HTTP calls behind an injected transport. CI uses a fake transport, not a live key.
+- ElevenLabs voice list, agent list, and signed-URL request are implemented. The microphone conversation is not.
+- Supabase syncs one JSON table. It does not replace `studio.db`.
+- The generic REST connector is one base URL and two methods, with a confirm step. It does not import an OpenAPI file.
+- Video plans are unit-tested without FFmpeg. A real export still needs the Windows installer and a file in the data folder.
+
 ## Not in this build
 
 - Code signing. SmartScreen will warn.

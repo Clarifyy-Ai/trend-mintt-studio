@@ -20,6 +20,11 @@ export function Settings() {
       TMI_PROVIDER_MODE: String(f.get("mode") ?? "mock"),
       TMI_OLLAMA_MODEL: String(f.get("ollama_model") ?? ""),
       TMI_OLLAMA_FALLBACK: f.get("ollama_fallback") ? "1" : "0",
+      TMI_CHAT_PROVIDER: String(f.get("chat_provider") ?? "openai"),
+      TMI_OPENAI_MODEL: String(f.get("openai_model") ?? ""),
+      TMI_GEMINI_MODEL: String(f.get("gemini_model") ?? ""),
+      TMI_SUPABASE_URL: String(f.get("supabase_url") ?? ""),
+      TMI_SUPABASE_MODE: String(f.get("supabase_mode") ?? "off"),
     } });
   };
   // Keys are write-only: read the password fields once, send, then wipe the form. Nothing is kept in state.
@@ -47,6 +52,30 @@ export function Settings() {
                 <option value="mock">{t("settings.mock")}</option>
                 <option value="live">{t("settings.live")}</option>
               </select>
+            </div>
+            <div>
+              <label htmlFor="chat_provider" className="text-sm">Chat provider</label>
+              <select id="chat_provider" name="chat_provider" className="input mt-1" defaultValue={s.data.chat_provider ?? "openai"}>
+                <option value="openai">OpenAI — you pay OpenAI</option>
+                <option value="gemini">Google Gemini — you pay Google</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="openai_model" className="text-sm">OpenAI model</label>
+              <input id="openai_model" name="openai_model" className="input mt-1 font-mono" defaultValue={s.data.models?.openai_chat ?? ""} />
+            </div>
+            <div>
+              <label htmlFor="gemini_model" className="text-sm">Gemini model</label>
+              <input id="gemini_model" name="gemini_model" className="input mt-1 font-mono" defaultValue={s.data.models?.gemini_chat ?? ""} />
+            </div>
+            <div>
+              <label htmlFor="supabase_mode" className="text-sm">Supabase</label>
+              <select id="supabase_mode" name="supabase_mode" className="input mt-1" defaultValue={s.data.supabase_mode ?? "off"}>
+                <option value="off">Off — SQLite only</option>
+                <option value="sync">Sync JSON records, SQLite stays</option>
+                <option value="primary">Read Supabase first, fall back to SQLite</option>
+              </select>
+              <input id="supabase_url" name="supabase_url" className="input mt-1" placeholder="https://your-project.supabase.co" defaultValue={s.data.supabase_url ?? ""} />
             </div>
             <div>
               <label htmlFor="ollama_model" className="text-sm">{t("settings.ollamaModel")}</label>

@@ -14,6 +14,14 @@ FFmpeg is included for video work. Chromium for browser tools is included when t
 
 Offline speech-to-text (`faster-whisper`) is not in the installer. Voice mode says so when that engine is missing.
 
+## Your own AI key
+
+On the welcome screen choose OpenAI or Google Gemini, pick a model, and paste your key. The app sends one short test prompt. If the provider accepts it, the key is saved in the operating system credential store and chat switches to live mode. You pay that provider. Trend Mintt Studio does not resell the tokens.
+
+You can change the provider and model later in Settings. Empty key boxes do not erase a saved key. Mock mode remains available and does not call the provider.
+
+The agent then uses that model’s tool calling. It can browse, read and write files you approve, propose commands, edit video with the bundled FFmpeg, and call ElevenLabs or a REST URL only after the matching approval. If a model cannot call tools, the turn returns the provider error instead of inventing a result.
+
 ## First launch
 
 The welcome screens explain:
@@ -103,6 +111,16 @@ Open Updates and choose Check for updates. The app asks GitHub Releases for a ne
 A newer build is downloaded only after you click Download. It is saved under your data folder and is not run until the checksum file matches. Then Install opens the installer, which asks you to confirm. Close Trend Mintt Studio first so the upgrade can replace the program files. Your profile is left in place.
 
 You can still point `TMI_UPDATE_DIR` at a folder of installers if you do not want the app to ask GitHub.
+
+## Video, ElevenLabs, and Supabase
+
+Video tools (`video_plan`, `video_render`) trim, cut, join, burn text, replace or mix audio, switch between 16:9 and 9:16, and export a web, HD, vertical, or square preset. The file must already be inside the Trend Mintt data folder. Rendering uses FFmpeg on this computer and does not spend API money. Cancelling the chat run kills that FFmpeg process. Edits started from an attached chat video still use the older project editor.
+
+ElevenLabs uses `ELEVENLABS_API_KEY` from Settings. The agent can list voices and Conversational AI agents, and it can request a signed WebSocket URL. Speaking a line still waits for a spend approval. This desktop build does not join that WebSocket or stream your microphone.
+
+Supabase is optional. Leave it off and everything stays in SQLite. Sync copies small JSON records after they are saved locally. Primary mode reads those records from Supabase and falls back to SQLite when the network fails. The table and row-level security notes are in `supabase/`. Do not paste a service-role key into a website.
+
+Other HTTPS APIs can be added as one REST base URL plus `REST_API_KEY`. The agent must ask before each call. See `INTEGRATIONS.md`.
 
 ## Troubleshooting
 
