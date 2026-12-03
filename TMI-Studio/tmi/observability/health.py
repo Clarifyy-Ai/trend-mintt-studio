@@ -1,7 +1,8 @@
 """Health dashboard data: one cheap, read-only, free check per component.
 
 Components: providers, ollama, mcp, browser, desktop, scheduler (routines worker + legacy
-schedules), queue, voice, storage (disk free + SQLite quick_check), errors (recent structured-log
+schedules), queue, voice, storage (disk free + SQLite quick_check), database
+(schema versions, integrity, backup age), errors (recent structured-log
 errors). Every probe runs with a timeout and can never raise into the caller. The whole result is
 sanitized before it leaves: values under secret-looking keys are withheld and every string is
 scrubbed of known secret values, so no API key or token can appear in the response.
@@ -136,6 +137,40 @@ def storage_probe(data_dir: Path | str, *, min_free_gb: float = 2.0, max_dbs: in
                 "databases": dbs,
                 "detail": "; ".join(f"{d['file']}: {d['integrity']}" for d in bad) or
                           (f"low disk space ({free_gb:.1f} GB free)" if free_gb < min_free_gb else "")}
+    return probe
+
+
+def database_probe(data_dir: Path | str, *, max_backup_age_h: float = 72.0) -> Probe:
+    """Schema versions vs this build, quick_check of each database, and the age of the newest backup."""
+    def probe() -> dict:
+        from datetime import datetime, timezone
+        from tmi.db_core import backup as bk
+        st = bk.status(data_dir, integrity="quick")
+        problems, notes = [], []
+        for d in st["databases"]:
+            if not d.get("exists"):
+                continue
+            if d.get("integrity", "ok") != "ok":
+                problems.append(f"{d['file']}: {d['integrity']}")
+            for comp, v in (d.get("components") or {}).items():
+                if v.get("state") == "ahead":
+                    problems.append(f"{d['file']}: {comp} v{v['version']} is newer than this build (v{v['head']})")
+        latest = st["backups"]["latest"]
+        has_data = any(d.get("exists") for d in st["databases"])
+        age_h = None
+        if latest:
+            age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(latest["created_at"])).total_seconds() / 3600
+            if age_h > max_backup_age_h:
+                problems.append(f"newest backup is {age_h:.0f} h old")
+        elif has_data:
+            notes.append("no backup yet (the daily backup runs about 10 minutes after start)")
+        return {"status": "degraded" if problems else "ok", "engine": f"SQLite {st['sqlite_version']}",
+                "databases": [{"file": d["file"], "size_bytes": d.get("size_bytes", 0),
+                               "integrity": d.get("integrity", "") , "components": d.get("components", {})}
+                              for d in st["databases"] if d.get("exists")],
+                "backups": st["backups"]["count"], "last_backup": latest["name"] if latest else None,
+                "last_backup_age_hours": round(age_h, 1) if age_h is not None else None,
+                "detail": "; ".join(problems + notes)}
     return probe
 
 
@@ -302,5 +337,6 @@ def default_probes(*, settings=None, data_dir=None, get_engine=None, get_legacy=
     probes["voice"] = modules_probe(VOICE_ENGINES)
     if data_dir is not None:
         probes["storage"] = storage_probe(data_dir)
+        probes["database"] = database_probe(data_dir)
     probes["errors"] = errors_probe()
     return probes

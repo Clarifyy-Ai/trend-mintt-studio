@@ -2,8 +2,11 @@
 export interface RouteDef { path: string; key: string; icon: string; live: boolean; rail?: boolean; bottom?: boolean; group: "work" | "knowledge" | "create" | "system" | "more" }
 
 export const ROUTES: RouteDef[] = [
-  { path: "/", key: "chat", icon: "chat", live: true, rail: true, bottom: true, group: "work" },
-  { path: "/agents", key: "agents", icon: "agents", live: true, rail: true, bottom: true, group: "work" },
+  { path: "/", key: "home", icon: "home", live: true, rail: true, bottom: true, group: "work" },
+  { path: "/chat", key: "chat", icon: "chat", live: true, rail: true, bottom: true, group: "work" },
+  { path: "/spend", key: "spend", icon: "dollar", live: true, rail: true, group: "system" },
+  { path: "/computer", key: "computer", icon: "monitor", live: true, rail: true, group: "create" },
+  { path: "/agents", key: "agents", icon: "agents", live: true, rail: true, group: "work" },
   { path: "/tasks", key: "tasks", icon: "tasks", live: true, rail: true, bottom: true, group: "work" },
   { path: "/approvals", key: "approvals", icon: "shield", live: true, rail: true, bottom: true, group: "work" },
   { path: "/files", key: "files", icon: "folder", live: true, rail: true, group: "work" },

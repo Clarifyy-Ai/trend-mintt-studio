@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import * as A from "../api/v1";
 import { asList } from "../api/v1";
-import { Empty, ErrorLine, Screen, StatusPill, fmtInr, fmtUsd, fmtWhen } from "../components/common";
+import { Empty, ErrorLine, Screen, StatusPill, fmtAgo, fmtInr, fmtUsd, fmtWhen } from "../components/common";
+import { DataTable, DetailList } from "../components/DataTable";
+import { Icon } from "../components/Icon";
 import { Field, QueryState, SecretInput, takeSecret } from "../components/feature";
 
 const nonEmpty = (d: unknown) => asList(d).length === 0;
@@ -85,11 +87,10 @@ export function MemoryScreen() {
   const [cat, setCat] = useState("");
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const q = useQuery({ queryKey: ["v1", "memory", "facts", cat], queryFn: () => A.memory.facts({ category: cat || undefined }) });
   const add = useMutation({ mutationFn: () => A.memory.addFact({ text, category: "fact" }), onSuccess: () => { setText(""); void inv(); } });
   const patch = useMutation({ mutationFn: (v: { id: string; b: { text?: string; pinned?: boolean } }) => A.memory.patchFact(v.id, v.b), onSuccess: () => { setEditing(null); void inv(); } });
-  const del = useMutation({ mutationFn: (id: string) => A.memory.deleteFact(id), onSuccess: () => { setSelected(null); void inv(); } });
+  const del = useMutation({ mutationFn: (id: string) => A.memory.deleteFact(id), onSuccess: () => void inv() });
   const exp = useMutation({
     mutationFn: () => A.memory.export(),
     onSuccess: (data) => {
@@ -99,9 +100,8 @@ export function MemoryScreen() {
     },
   });
   const facts = asList<A.Fact>(q.data, "facts").slice().sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const sel = facts.find((f) => f.id === selected);
   return (
-    <Screen title={t("nav.memory")} actions={<button type="button" className="btn" onClick={() => exp.mutate()} disabled={exp.isPending}>⤓ {t("memory.export")}</button>}>
+    <Screen wide title={t("nav.memory")} actions={<button type="button" className="btn" onClick={() => exp.mutate()} disabled={exp.isPending}><Icon name="download" size={14} />{t("memory.export")}</button>}>
       <ErrorLine error={add.error ?? patch.error ?? del.error ?? exp.error} />
       <form className="card mb-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) add.mutate(); }}>
         <label htmlFor="mem-new" className="sr-only">{t("memory.newFact")}</label>
@@ -110,38 +110,34 @@ export function MemoryScreen() {
         <label htmlFor="mem-cat" className="sr-only">{t("memory.category")}</label>
         <input id="mem-cat" className="input w-40" placeholder={t("memory.category")} value={cat} onChange={(e) => setCat(e.target.value)} />
       </form>
-      <div className="grid gap-3 md:grid-cols-[1fr_1fr]">
-        <QueryState q={q} path="/memory/facts" isEmpty={nonEmpty} empty={t("memory.empty")}>
-          {() => (
-            <ul className="space-y-2" aria-label={t("nav.memory")}>
-              {facts.map((f) => (
-                <li key={f.id} className={`card p-2 ${f.id === selected ? "ring-1 ring-accent" : ""}`}>
-                  {editing?.id === f.id ? (
-                    <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); patch.mutate({ id: f.id, b: { text: editing.text } }); }}>
-                      <label htmlFor={`edit-${f.id}`} className="sr-only">{t("memory.edit")}</label>
-                      <input id={`edit-${f.id}`} className="input flex-1" value={editing.text} onChange={(e) => setEditing({ id: f.id, text: e.target.value })} autoFocus />
-                      <button className="btn-primary btn-sm" type="submit">{t("common.save")}</button>
-                      <button className="btn btn-sm" type="button" onClick={() => setEditing(null)}>{t("common.cancel")}</button>
-                    </form>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <button type="button" className="min-w-0 flex-1 text-left text-sm" onClick={() => setSelected(f.id)}>{f.pinned && <span aria-label={t("memory.pinned")}>📌 </span>}{f.text}</button>
-                      <button type="button" className="btn btn-sm" aria-pressed={f.pinned} onClick={() => patch.mutate({ id: f.id, b: { pinned: !f.pinned } })}>{f.pinned ? t("memory.unpin") : t("memory.pin")}</button>
-                      <button type="button" className="btn btn-sm" onClick={() => setEditing({ id: f.id, text: f.text })}>{t("memory.edit")}</button>
-                      <button type="button" className="btn btn-sm text-danger" onClick={() => { if (window.confirm(t("common.confirmDelete"))) del.mutate(f.id); }}>{t("common.delete")}</button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </QueryState>
-        <aside className="card" aria-label={t("common.details")}>
-          {sel ? <dl className="space-y-1 text-sm"><dt className="muted">{t("memory.category")}</dt><dd>{sel.category}</dd><dt className="muted">{t("memory.scope")}</dt><dd>{sel.scope}</dd>
-            <dt className="muted">{t("memory.source")}</dt><dd>{sel.source ?? "–"}</dd><dt className="muted">{t("common.updated")}</dt><dd>{fmtWhen(sel.updated_at ?? sel.created_at)}</dd><dt className="muted">{t("memory.text")}</dt><dd className="whitespace-pre-wrap">{sel.text}</dd></dl>
-            : <Empty>{t("common.selectItem")}</Empty>}
-        </aside>
-      </div>
+      <QueryState q={q} path="/memory/facts" isEmpty={nonEmpty} empty={t("memory.empty")}>
+        {() => (
+          <DataTable<A.Fact> label={t("nav.memory")} rows={facts} rowKey={(f) => f.id} pageSize={20}
+            search={(f) => `${f.text} ${f.category} ${f.scope}`} searchPlaceholder={t("dash.searchMemory")}
+            detailTitle={() => t("common.details")}
+            detail={(f) => <DetailList items={[[t("memory.text"), <span key="x" className="whitespace-pre-wrap">{f.text}</span>], [t("memory.category"), f.category], [t("memory.scope"), f.scope],
+              [t("memory.source"), f.source ?? "–"], [t("memory.pinned"), f.pinned ? "✓" : "–"], [t("common.updated"), fmtWhen(f.updated_at ?? f.created_at)]]} />}
+            columns={[
+              { key: "text", header: t("memory.text"), sort: (f) => f.text.toLowerCase(), cell: (f) => editing?.id === f.id ? (
+                <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); patch.mutate({ id: f.id, b: { text: editing.text } }); }}>
+                  <label htmlFor={`edit-${f.id}`} className="sr-only">{t("memory.edit")}</label>
+                  <input id={`edit-${f.id}`} className="input flex-1" value={editing.text} onChange={(e) => setEditing({ id: f.id, text: e.target.value })} autoFocus />
+                  <button className="btn-primary btn-sm" type="submit">{t("common.save")}</button>
+                  <button className="btn btn-sm" type="button" onClick={() => setEditing(null)}>{t("common.cancel")}</button>
+                </form>
+              ) : <span className="flex max-w-[560px] items-start gap-1.5">{f.pinned && <span aria-label={t("memory.pinned")} title={t("memory.pinned")} className="tone-ok">●</span>}<span className="line-clamp-2">{f.text}</span></span> },
+              { key: "cat", header: t("memory.category"), hide: "sm", sort: (f) => f.category, cell: (f) => <span className="badge">{f.category}</span> },
+              { key: "scope", header: t("memory.scope"), hide: "lg", sort: (f) => f.scope, cell: (f) => <span className="text-[var(--muted)]">{f.scope}</span> },
+              { key: "upd", header: t("common.updated"), align: "right", hide: "md", sort: (f) => String(f.updated_at ?? f.created_at ?? ""), cell: (f) => <span className="whitespace-nowrap text-[var(--muted)]">{fmtAgo(f.updated_at ?? f.created_at)}</span> },
+              { key: "act", header: <span className="sr-only">{t("common.actions", { defaultValue: "Actions" })}</span>, align: "right", cell: (f) => editing?.id === f.id ? null : (
+                <span className="inline-flex gap-1">
+                  <button type="button" className="btn btn-sm" aria-pressed={f.pinned} onClick={() => patch.mutate({ id: f.id, b: { pinned: !f.pinned } })}>{f.pinned ? t("memory.unpin") : t("memory.pin")}</button>
+                  <button type="button" className="btn btn-sm" onClick={() => setEditing({ id: f.id, text: f.text })}>{t("memory.edit")}</button>
+                  <button type="button" className="btn btn-sm text-danger" onClick={() => { if (window.confirm(t("common.confirmDelete"))) del.mutate(f.id); }}>{t("common.delete")}</button>
+                </span>) },
+            ]} />
+        )}
+      </QueryState>
     </Screen>
   );
 }
@@ -159,7 +155,7 @@ export function SkillsScreen() {
   const propose = useMutation({ mutationFn: () => A.skills.propose(form), onSuccess: () => { setForm({ name: "", description: "", body: "" }); void inv(); } });
   const toggle = useMutation({ mutationFn: (s: A.Skill) => A.skills.setEnabled(s.name, !s.enabled), onSuccess: () => void inv() });
   return (
-    <Screen title={t("nav.skills")}>
+    <Screen wide title={t("nav.skills")}>
       <ErrorLine error={decide.error ?? propose.error ?? toggle.error} />
       <h2 className="mb-2 font-semibold">{t("skills.review")}</h2>
       <QueryState q={drafts} path="/skills/drafts" isEmpty={nonEmpty} empty={t("skills.noDrafts")}>
@@ -182,10 +178,16 @@ export function SkillsScreen() {
       <h2 className="mb-2 font-semibold">{t("skills.installed")}</h2>
       <QueryState q={installed} path="/skills" isEmpty={nonEmpty}>
         {(d) => (
-          <ul className="mb-4 space-y-2">{asList<A.Skill>(d, "skills").map((s) => (
-            <li key={s.name} className="card flex flex-wrap items-center gap-2 p-2"><span className="flex-1"><b>{s.name}</b> <span className="muted text-sm">{s.description}</span></span>
-              <button type="button" className="btn btn-sm" aria-pressed={!!s.enabled} onClick={() => toggle.mutate(s)}>{s.enabled ? t("common.enabled") : t("common.disabled")}</button></li>
-          ))}</ul>
+          <div className="mb-6"><DataTable<A.Skill> label={t("skills.installed")} rows={asList<A.Skill>(d, "skills")} rowKey={(x) => x.name} pageSize={15} initialSort={{ key: "name", dir: "asc" }}
+            search={(x) => `${x.name} ${x.description ?? ""}`}
+            detailTitle={(x) => x.name} detail={(x) => <div className="space-y-3"><DetailList items={[[t("common.description"), x.description ?? "–"], [t("dash.version"), x.version ?? "–"], [t("common.status"), x.enabled ? t("common.enabled") : t("common.disabled")], ["Triggers", (x.triggers ?? []).join(", ") || "–"], [t("ui.tools"), (x.tools ?? []).join(", ") || "–"]]} />{x.body && <Pre v={x.body} />}</div>}
+            columns={[
+              { key: "name", header: t("common.name"), sort: (x) => x.name.toLowerCase(), cell: (x) => <span className="font-medium">{x.name}</span> },
+              { key: "desc", header: t("common.description"), hide: "md", cell: (x) => <span className="line-clamp-1 max-w-[480px] text-[var(--muted)]">{x.description}</span> },
+              { key: "ver", header: t("dash.version"), align: "right", hide: "lg", sort: (x) => x.version ?? 0, cell: (x) => (x.version ? `v${x.version}` : "–") },
+              { key: "status", header: t("common.status"), sort: (x) => (x.enabled ? 1 : 0), cell: (x) => <StatusPill status={x.enabled ? "ready" : "cancelled"} /> },
+              { key: "act", header: <span className="sr-only">{t("common.actions", { defaultValue: "Actions" })}</span>, align: "right", cell: (x) => <button type="button" className="btn btn-sm" aria-pressed={!!x.enabled} onClick={() => toggle.mutate(x)}>{x.enabled ? t("common.enabled") : t("common.disabled")}</button> },
+            ]} /></div>
         )}
       </QueryState>
       <form className="card space-y-2" onSubmit={(e) => { e.preventDefault(); propose.mutate(); }}>
@@ -240,25 +242,29 @@ export function RoutinesScreen() {
   const edit = (r: A.Routine) => setF({ id: r.id, name: r.name, trigger: typeof r.trigger === "string" ? r.trigger : json(r.trigger), action: json(r.action), budget_inr: r.budget_inr, missed_policy: r.missed_policy, overlap: r.overlap, enabled: r.enabled });
   const onSubmit = (e: FormEvent) => { e.preventDefault(); save.mutate(); };
   return (
-    <Screen title={t("nav.routines")}>
-      <div className="grid gap-3 md:grid-cols-2">
+    <Screen wide title={t("nav.routines")} actions={<button type="button" className="btn-primary" onClick={() => setF(blank)}><Icon name="plus" size={14} />{t("routines.newTitle")}</button>}>
+      <div className="grid gap-4 xl:grid-cols-[1fr_400px]">
         <QueryState q={q} path="/routines" isEmpty={nonEmpty} empty={t("routines.empty")}>
           {(d) => (
-            <ul className="space-y-2">{asList<A.Routine>(d, "routines").map((r) => (
-              <li key={r.id} className="card p-2 text-sm">
-                <div className="flex flex-wrap items-center gap-2"><b className="flex-1">{r.name}</b><StatusPill status={r.paused ? "paused" : r.enabled ? "running" : "cancelled"} /></div>
-                <code className="muted text-xs">{typeof r.trigger === "string" ? r.trigger : json(r.trigger)}</code>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  <button type="button" className="btn btn-sm" onClick={() => edit(r)}>{t("memory.edit")}</button>
-                  <button type="button" className="btn btn-sm" onClick={() => act.mutate({ r, op: "run" })}>{t("common.run")}</button>
-                  <button type="button" className="btn btn-sm" onClick={() => act.mutate({ r, op: r.paused ? "resume" : "pause" })}>{r.paused ? t("routines.resume") : t("routines.pause")}</button>
-                  <button type="button" className="btn btn-sm text-danger" onClick={() => { if (window.confirm(t("common.confirmDelete"))) act.mutate({ r, op: "delete" }); }}>{t("common.delete")}</button>
-                </div>
-              </li>))}</ul>
+            <DataTable<A.Routine> label={t("nav.routines")} rows={asList<A.Routine>(d, "routines")} rowKey={(r) => r.id} pageSize={15} initialSort={{ key: "name", dir: "asc" }}
+              search={(r) => `${r.name} ${typeof r.trigger === "string" ? r.trigger : json(r.trigger)}`} onRowClick={edit} selectedKey={f.id || null}
+              columns={[
+                { key: "name", header: t("common.name"), sort: (r) => r.name.toLowerCase(), cell: (r) => <span className="font-medium">{r.name}</span> },
+                { key: "trigger", header: t("routines.trigger"), hide: "md", cell: (r) => <code className="line-clamp-1 max-w-[220px] text-[12px] text-[var(--muted)]">{typeof r.trigger === "string" ? r.trigger : json(r.trigger)}</code> },
+                { key: "next", header: t("dash.nextRun"), hide: "lg", sort: (r) => r.next_fire ?? "", cell: (r) => <span className="whitespace-nowrap text-[var(--muted)]">{r.next_fire ? fmtWhen(r.next_fire) : "–"}</span> },
+                { key: "budget", header: t("routines.budget"), align: "right", hide: "lg", sort: (r) => r.budget_inr, cell: (r) => fmtInr(r.budget_inr) },
+                { key: "status", header: t("common.status"), sort: (r) => (r.paused ? 1 : r.enabled ? 2 : 0), cell: (r) => <StatusPill status={r.paused ? "paused" : r.enabled ? "running" : "cancelled"} /> },
+                { key: "act", header: <span className="sr-only">{t("common.actions", { defaultValue: "Actions" })}</span>, align: "right", cell: (r) => (
+                  <span className="inline-flex gap-1">
+                    <button type="button" className="btn btn-sm" onClick={() => act.mutate({ r, op: "run" })} aria-label={`${t("common.run")}: ${r.name}`}><Icon name="play" size={12} /></button>
+                    <button type="button" className="btn btn-sm" onClick={() => act.mutate({ r, op: r.paused ? "resume" : "pause" })}>{r.paused ? t("routines.resume") : t("routines.pause")}</button>
+                    <button type="button" className="btn btn-sm text-danger" aria-label={`${t("common.delete")}: ${r.name}`} onClick={() => { if (window.confirm(t("common.confirmDelete"))) act.mutate({ r, op: "delete" }); }}><Icon name="trash" size={12} /></button>
+                  </span>) },
+              ]} />
           )}
         </QueryState>
-        <form className="card space-y-2" onSubmit={onSubmit} aria-label={t("routines.editor")}>
-          <h2 className="font-semibold">{f.id ? t("routines.editTitle") : t("routines.newTitle")}</h2>
+        <form className="panel h-fit space-y-3 p-4" onSubmit={onSubmit} aria-label={t("routines.editor")}>
+          <h2 className="text-[14px] font-semibold">{f.id ? t("routines.editTitle") : t("routines.newTitle")}</h2>
           <Field id="rt-name" label={t("common.name")}><input id="rt-name" className="input" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field id="rt-trigger" label={t("routines.trigger")}><input id="rt-trigger" className="input font-mono" required value={f.trigger} onChange={(e) => setF({ ...f, trigger: e.target.value })} aria-describedby="rt-trigger-help" /></Field>
           <p id="rt-trigger-help" className="muted text-xs">{t("routines.triggerHelp")}</p>

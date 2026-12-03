@@ -1,6 +1,6 @@
 """Multi-level spend limits (spec 18.3): application, project, episode, task and provider.
 
-Limits live in <data_dir>/budgets.json and are expressed in USD (the episode default is
+Limits live in the application DB (budgets.json is a rollback mirror) and are expressed in USD (the episode default is
 kept in INR, Rs 5,000 per episode). The gate calls ``check`` before any transport is
 used; a refusal names the exact level that would be exceeded. Limits are never raised
 automatically: only an explicit ``save`` (owner action in the UI/API) changes them.
@@ -11,7 +11,6 @@ pending excluded) so a large job cannot be split into many small approvals.
 
 from __future__ import annotations
 
-import json
 import re
 import threading
 from pathlib import Path
@@ -34,13 +33,19 @@ def defaults() -> dict:
             "project": {}, "episode": {}, "task": {}, "provider": {}, "episode_projects": {}}
 
 
+DOC_KEY = "budgets"
+
+
+def _docs(settings):
+    from tmi.db_core import app_db_path, docstore_for
+    return docstore_for(app_db_path(settings.data_dir))
+
+
 def load(settings) -> dict:
+    """Limits live in the application DB (json_documents 'budgets'); budgets.json is imported once and
+    kept as a mirror for rollback."""
     data = defaults()
-    p = path(settings)
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
-        raw = {}
+    raw = _docs(settings).get(DOC_KEY, {}, legacy_json=path(settings))
     if isinstance(raw, dict):
         for key in data:
             if key in raw:
@@ -83,11 +88,7 @@ def save(settings, update: dict) -> dict:
             if not isinstance(update["episode_projects"], dict):
                 raise ValueError("episode_projects must be an object")
             data["episode_projects"] = {str(k): str(v) for k, v in update["episode_projects"].items() if v}
-        p = path(settings)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(p)
+        _docs(settings).put(DOC_KEY, data, mirror=path(settings))
         return data
 
 

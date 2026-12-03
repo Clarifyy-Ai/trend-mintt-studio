@@ -162,6 +162,6 @@ def test_store_reads_survive_corrupt_rows(tmp_path):
     ev = st.add_event("t1", "task.status", {"resumable": True, "note": "it is true"})
     assert ev["resumable"] is True and ev["note"] == "it is ****"
     with st._conn() as conn:
-        conn.execute("INSERT INTO events (task_id, seq, ts, type, data) VALUES ('t1', 2, 0, 'x', '{\"a\": ****true}')")
+        conn.execute("INSERT INTO orch_events (task_id, seq, ts, type, data) VALUES ('t1', 2, 0, 'x', '{\"a\": ****true}')")
     evs = st.events("t1")
     assert evs[0]["resumable"] is True and evs[1]["unreadable"] is True

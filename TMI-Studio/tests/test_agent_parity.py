@@ -24,6 +24,7 @@ def _norm(value):
     text = re.sub(r"[0-9a-f]{12,32}", "<id>", text)
     text = re.sub(r"_\d{6}_[0-9a-f]{6}_", "_<ts>_", text)  # generated media file names
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(\+00:00|Z)?", "<time>", text)
+    text = re.sub(r"\d{4}-\d\d-\d\d", "<date>", text)  # dated media folders, e.g. media/images/2026-11-30
     return json.loads(text)
 
 

@@ -1,4 +1,4 @@
-"""Unified task records: one row per Auto run in <data_dir>/tasks.db (own SQLite).
+"""Unified task records: one row per Auto run in the application DB (<data_dir>/studio.db, table task_records).
 
 Each record keeps the request, attachment names, agent, provider, tools used, plan,
 approvals, execution events, errors, outputs, evidence checks and the final status.
@@ -8,7 +8,6 @@ Everything written is redacted. State changes are validated against TRANSITIONS.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -54,19 +53,27 @@ def can_transition(current: str, new: str) -> bool:
 
 
 class TaskStore:
+    """Task records live in the application database (table ``task_records``); a legacy
+    ``<data_dir>/tasks.db`` is copied in once and retired to ``tasks.db.migrated.bak``."""
+
     def __init__(self, data_dir, secrets: list[str] | None = None):
-        self.path = Path(data_dir) / "tasks.db"
+        from tmi.db_core import ThreadLocalConnections, app_db_path, ensure_app_schema
+        from tmi.db_core.consolidate import consolidate_legacy
+
+        self.path = app_db_path(data_dir)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.secrets = [s for s in (secrets or []) if s]
         self._lock = threading.Lock()
-        with self._conn() as c:
-            c.execute("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, created REAL, updated REAL, "
-                      "status TEXT, data TEXT)")
+        self._pool = ThreadLocalConnections(self.path)  # one connection per thread (WAL)
+        conn = self._pool.get()
+        ensure_app_schema(conn)
+        consolidate_legacy(conn, Path(data_dir), only=("tasks.db",))
 
     def _conn(self):
-        conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        return conn
+        return self._pool.get()
+
+    def close(self) -> None:
+        self._pool.close_all()
 
     def _clean(self, value):
         if isinstance(value, str):
@@ -81,7 +88,7 @@ class TaskStore:
         rec = self._clean(rec)
         rec["updated"] = time.time()
         with self._conn() as c:
-            c.execute("INSERT OR REPLACE INTO tasks (id, created, updated, status, data) VALUES (?,?,?,?,?)",
+            c.execute("INSERT OR REPLACE INTO task_records (id, created, updated, status, data) VALUES (?,?,?,?,?)",
                       (rec["id"], rec["created"], rec["updated"], rec["status"],
                        json.dumps(rec, ensure_ascii=False, default=str)))
         return rec
@@ -99,12 +106,12 @@ class TaskStore:
 
     def get(self, task_id: str) -> dict | None:
         with self._conn() as c:
-            row = c.execute("SELECT data FROM tasks WHERE id=?", (task_id,)).fetchone()
+            row = c.execute("SELECT data FROM task_records WHERE id=?", (task_id,)).fetchone()
         return json.loads(row["data"]) if row else None
 
     def list(self, limit: int = 50) -> list[dict]:
         with self._conn() as c:
-            rows = c.execute("SELECT data FROM tasks ORDER BY created DESC LIMIT ?", (int(limit),)).fetchall()
+            rows = c.execute("SELECT data FROM task_records ORDER BY created DESC LIMIT ?", (int(limit),)).fetchall()
         out = []
         for r in rows:
             d = json.loads(r["data"])

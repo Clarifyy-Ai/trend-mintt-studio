@@ -15,7 +15,7 @@ import { Icon } from "./Icon";
 const toUrl = (u: string) => safeUrl(/^(https?:|\/)/.test(u) ? u : `/media/${u.replace(/\\/g, "/")}`);
 const isImg = (u: string) => /\.(png|jpe?g|webp|gif)$/i.test(u);
 
-export default function ComputerPanel() {
+export default function ComputerPanel({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const setPanel = useUi((s) => s.setPanel);
@@ -61,11 +61,11 @@ export default function ComputerPanel() {
         <Icon name="monitor" />
         <h2 className="flex-1 font-semibold">{t("ui.computer")}</h2>
         <button type="button" className="icon-btn" aria-label={t("common.refresh")} onClick={() => { void shots.refetch(); void handoff.refetch(); }}><Icon name="refresh" size={16} /></button>
-        <button type="button" className="icon-btn" aria-label={t("common.close")} onClick={() => setPanel(null)}><Icon name="close" /></button>
+        {!embedded && <button type="button" className="icon-btn" aria-label={t("common.close")} onClick={() => setPanel(null)}><Icon name="close" /></button>}
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-        <div role="status" aria-live="polite" className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm ${controlling ? "control-banner font-semibold" : "border-line"}`}>
+        <div role="status" aria-live="polite" className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${controlling ? "control-banner font-semibold" : "border-line"}`}>
           <span className={`h-2.5 w-2.5 rounded-full ${controlling ? "live-dot" : busy ? "bg-[var(--run)]" : "bg-[var(--muted)]"}`} aria-hidden="true" />
           <span className="flex-1">{controlling ? t("ui.aiControlling") : busy ? t("ui.aiWorking") : t("ui.aiIdle")}</span>
           <button type="button" className="btn-danger-solid btn-sm" onClick={() => kill.mutate()} disabled={kill.isPending}

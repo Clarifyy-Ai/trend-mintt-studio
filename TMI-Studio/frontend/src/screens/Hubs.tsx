@@ -7,8 +7,12 @@ import { api } from "../api/adapter";
 import { orch, useOrchestrator } from "../api/orchestrator";
 import * as A from "../api/v1";
 import { ApprovalCard } from "../components/cards";
-import { EmptyState, ErrorLine, NotAvailable, Screen, Segmented, Skeleton, StatusPill, Tabs, fmtAgo, fmtUsd } from "../components/common";
-import { DeliverableCard, DocumentCard, MediaFileCard } from "../components/Deliverables";
+import { EmptyState, ErrorLine, NotAvailable, Screen, Segmented, Skeleton, StatusPill, Tabs, fmtAgo, fmtBytes, fmtUsd, fmtWhen, safeUrl } from "../components/common";
+import { DataTable, DetailList, FilterSelect, type Col } from "../components/DataTable";
+import { Meter } from "../components/charts";
+import type { Approval } from "../api/types";
+import type { OrchTask } from "../api/orchestrator";
+import { DeliverableCard, DocumentCard, MediaFileCard, fileKind } from "../components/Deliverables";
 import { documents } from "../api/documents";
 import { BrandLockup } from "../components/Brand";
 import { Icon } from "../components/Icon";
@@ -18,14 +22,10 @@ import { ApprovalCardView } from "./Features";
 import { TaskApprovals } from "./TaskCenter";
 
 /* ================= Approval Center ================= */
-function Section({ title, icon, count, children }: { title: string; icon: string; count?: number; children: ReactNode }) {
-  return (
-    <section className="mb-6" aria-label={title}>
-      <h2 className="mb-2 flex items-center gap-2 font-semibold"><Icon name={icon} size={16} className="accent-text" />{title}{!!count && <span className="count !ml-1">{count}</span>}</h2>
-      {children}
-    </section>
-  );
-}
+type PendingRow =
+  | { type: "spend"; id: string; title: string; source: string; usd: number; inr?: number; risk: string; at?: string | number; a: Approval }
+  | { type: "action"; id: string; title: string; source: string; usd: number; inr?: number; risk: string; at?: string | number; a: A.SourcedApproval }
+  | { type: "task"; id: string; title: string; source: string; usd: number; inr?: number; risk: string; at?: string | number; a: OrchTask };
 
 export function ApprovalCenter() {
   const { t } = useTranslation();
@@ -39,42 +39,55 @@ export function ApprovalCenter() {
     mutationFn: ({ a, ok }: { a: A.SourcedApproval; ok: boolean }) => (ok ? A.approvals.approve(a.source, a.id) : A.approvals.deny(a.source, a.id)),
     onSettled: () => void qc.invalidateQueries({ queryKey: ["v1", "approvals"] }),
   });
-  const decideLegacy = async (id: string, d: "approve" | "deny") => { await api.approvals.decide(id, d); await qc.invalidateQueries({ queryKey: ["approvals"] }); };
-  const nL = legacy.data?.approvals.length ?? 0;
-  const nV = v1.data?.items.length ?? 0;
-  const nT = tasks.data?.length ?? 0;
+  const decideLegacy = useMutation({
+    mutationFn: ({ id, d }: { id: string; d: "approve" | "deny" }) => api.approvals.decide(id, d),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["approvals"] }),
+  });
+  const [type, setType] = useState("");
+  const rows: PendingRow[] = [
+    ...(legacy.data?.approvals ?? []).map((a): PendingRow => ({ type: "spend", id: a.id, a, title: `${a.provider ?? ""} ${a.operation ?? a.kind}`.trim(), source: a.provider ?? a.kind, usd: a.amount_usd ?? 0, inr: a.amount_inr, risk: "spend", at: a.created_at })),
+    ...(v1.data?.items ?? []).map((a): PendingRow => ({ type: "action", id: `${a.source}:${a.id}`, a, title: a.card.title, source: a.source, usd: a.card.cost.estimate_usd, inr: a.card.cost.estimate_inr, risk: a.card.risk.level, at: a.card.expires_at })),
+    ...(tasks.data ?? []).map((tk): PendingRow => ({ type: "task", id: tk.id, a: tk, title: tk.request, source: t("dash.n_team"), usd: (tk.approval?.spend ?? []).reduce((x, y) => x + (y.amount_usd || 0), 0), risk: tk.approval?.kind || "plan", at: tk.updated_at })),
+  ].filter((r) => !type || r.type === type);
+  const n = (legacy.data?.approvals.length ?? 0) + (v1.data?.items.length ?? 0) + (tasks.data?.length ?? 0);
   const loading = legacy.isPending || v1.isPending;
+  const busy = decideV1.isPending || decideLegacy.isPending;
+  const decide = (r: PendingRow, ok: boolean) => {
+    if (r.type === "spend") decideLegacy.mutate({ id: r.a.id, d: ok ? "approve" : "deny" });
+    else if (r.type === "action") decideV1.mutate({ a: r.a, ok });
+  };
+  const cols: Col<PendingRow>[] = [
+    { key: "type", header: t("dash.type"), sort: (r) => r.type, cell: (r) => <span className="badge"><Icon name={r.type === "spend" ? "dollar" : r.type === "task" ? "agents" : "hand"} size={11} />{t(`dash.at_${r.type}`)}</span> },
+    { key: "title", header: t("dash.request"), sort: (r) => r.title.toLowerCase(), cell: (r) => <span className="line-clamp-1 max-w-[420px] font-medium">{r.title}</span> },
+    { key: "source", header: t("dash.source"), hide: "md", sort: (r) => r.source, cell: (r) => <span className="text-[var(--muted)]">{r.source}</span> },
+    { key: "risk", header: t("approvals.risk"), hide: "lg", sort: (r) => r.risk, cell: (r) => <span className={`status-pill ${r.risk === "high" ? "tone-bad" : r.risk === "medium" ? "tone-warn" : ""}`}><span className="dot" />{r.risk.replace(/_/g, " ")}</span> },
+    { key: "amount", header: t("dash.amount"), align: "right", sort: (r) => r.usd, cell: (r) => <span className="font-medium">{fmtUsd(r.usd, 2)}{r.inr !== undefined && <span className="block text-[11px] font-normal text-[var(--faint)]">₹{r.inr.toFixed(2)}</span>}</span> },
+    { key: "act", header: <span className="sr-only">{t("dash.decision")}</span>, align: "right", cell: (r) => r.type === "task"
+      ? <button type="button" className="btn btn-sm" onClick={() => openTask(r.a.id)}><Icon name="panel" size={12} />{t("dash.review")}</button>
+      : <span className="inline-flex gap-1.5"><button type="button" className="btn-primary btn-sm" disabled={busy} aria-label={`${t("common.approve")}: ${r.title}`} onClick={() => decide(r, true)}>{t("common.approve")}</button>
+        <button type="button" className="btn btn-sm" disabled={busy} aria-label={`${t("common.deny")}: ${r.title}`} onClick={() => decide(r, false)}>{t("common.deny")}</button></span> },
+  ];
   return (
-    <Screen title={t("ui.approvalCenter")} subtitle={t("ui.approvalSubtitle")}>
-      <Tabs label={t("nav.approvals")} tabs={[{ to: "/approvals", label: t("ui.pending"), icon: "shield", badge: nL + nV + nT }, { to: "/approvals/history", label: t("ui.history"), icon: "book" }, { to: "/approvals/actions", label: t("ui.allActions"), icon: "hand" }]} />
-      {legacy.data && <p className="muted mb-4 text-sm">{t("approval.spent", { spent: fmtUsd(legacy.data.spent_usd, 2), budget: fmtUsd(legacy.data.budget_usd, 2) })}</p>}
-      {loading && <Skeleton lines={3} />}
-      {!loading && nL + nV + nT === 0 && <EmptyState icon="shield" title={t("ui.allClear")} body={t("ui.allClearBody")} />}
-      {nT > 0 && (
-        <Section title={t("ui.agentTasksWaiting")} icon="agents" count={nT}>
-          <div className="space-y-3">
-            {tasks.data!.map((tk) => (
-              <div key={tk.id} className="card space-y-2">
-                <div className="flex flex-wrap items-center gap-2"><p className="min-w-0 flex-1 truncate font-medium">{tk.request}</p><StatusPill status={String(tk.status)} />
-                  <button type="button" className="btn btn-sm" onClick={() => openTask(tk.id)}><Icon name="panel" size={13} />{t("ui.timeline")}</button></div>
-                <TaskApprovals task={tk} />
-              </div>
-            ))}
-          </div>
-        </Section>
+    <Screen wide title={t("ui.approvalCenter")} subtitle={t("ui.approvalSubtitle")}>
+      <Tabs label={t("nav.approvals")} tabs={[{ to: "/approvals", label: t("ui.pending"), icon: "shield", badge: n }, { to: "/approvals/history", label: t("ui.history"), icon: "book" }, { to: "/approvals/actions", label: t("ui.allActions"), icon: "hand" }]} />
+      {legacy.data && (
+        <div className="panel mb-4 flex flex-wrap items-center gap-x-8 gap-y-3 p-4">
+          <div><p className="kpi-label">{t("dash.pendingApprovals")}</p><p className="tnum text-[20px] font-semibold">{n}</p></div>
+          <div><p className="kpi-label">{t("usage.spent")}</p><p className="tnum text-[20px] font-semibold">{fmtUsd(legacy.data.spent_usd, 2)}</p></div>
+          <div><p className="kpi-label">{t("usage.remaining")}</p><p className="tnum text-[20px] font-semibold">{fmtUsd(legacy.data.remaining_usd, 2)}</p></div>
+          <div className="min-w-[200px] flex-1"><Meter pct={legacy.data.budget_usd ? (100 * legacy.data.spent_usd) / legacy.data.budget_usd : 0} label={t("dash.budgetUsed")} />
+            <p className="mt-1 text-[11px] text-[var(--muted)]">{t("approval.spent", { spent: fmtUsd(legacy.data.spent_usd, 2), budget: fmtUsd(legacy.data.budget_usd, 2) })}</p></div>
+        </div>
       )}
-      {nL > 0 && (
-        <Section title={t("ui.paidSteps")} icon="dollar" count={nL}>
-          {legacy.data!.approvals.map((a) => <ApprovalCard key={a.id} approval={a} remainingUsd={legacy.data?.remaining_usd} onDecide={(d) => decideLegacy(a.id, d)} />)}
-        </Section>
-      )}
-      {nV > 0 && (
-        <Section title={t("ui.actionsToConfirm")} icon="hand" count={nV}>
-          <div className="space-y-3">{v1.data!.items.map((a) => <ApprovalCardView key={`${a.source}:${a.id}`} a={a} busy={decideV1.isPending} onApprove={() => decideV1.mutate({ a, ok: true })} onDeny={() => decideV1.mutate({ a, ok: false })} />)}</div>
-        </Section>
-      )}
-      <ErrorLine error={legacy.error ?? decideV1.error} />
-      {v1.data && v1.data.failed.length > 0 && <p className="muted text-xs">{t("approvals.unavailable", { list: v1.data.failed.join(", ") })}</p>}
+      <DataTable label={t("ui.pending")} rows={rows} rowKey={(r) => r.id} columns={cols} loading={loading} error={legacy.error ?? decideV1.error ?? decideLegacy.error}
+        search={(r) => `${r.title} ${r.source} ${r.type}`} pageSize={20}
+        toolbar={<FilterSelect label={t("dash.type")} value={type} onChange={setType} options={[{ value: "", label: t("ui.f_all") }, ...["spend", "action", "task"].map((v) => ({ value: v, label: t(`dash.at_${v}`) }))]} />}
+        empty={<EmptyState icon="shield" title={t("ui.allClear")} body={t("ui.allClearBody")} />}
+        detailTitle={(r) => r.title}
+        detail={(r) => r.type === "spend" ? <ApprovalCard approval={r.a} remainingUsd={legacy.data?.remaining_usd} onDecide={(d) => decideLegacy.mutateAsync({ id: r.a.id, d }).then(() => undefined)} />
+          : r.type === "action" ? <ApprovalCardView a={r.a} busy={decideV1.isPending} onApprove={() => decideV1.mutate({ a: r.a, ok: true })} onDeny={() => decideV1.mutate({ a: r.a, ok: false })} />
+          : <div className="space-y-3"><div className="flex items-center gap-2"><StatusPill status={String(r.a.status)} /><button type="button" className="btn btn-sm ml-auto" onClick={() => openTask(r.a.id)}><Icon name="panel" size={13} />{t("ui.timeline")}</button></div><TaskApprovals task={r.a} /></div>} />
+      {v1.data && v1.data.failed.length > 0 && <p className="muted mt-2 text-xs">{t("approvals.unavailable", { list: v1.data.failed.join(", ") })}</p>}
     </Screen>
   );
 }
@@ -101,11 +114,30 @@ export function FilesScreen() {
       </div>
       {tab === "documents" && (docs.isPending ? <Skeleton lines={4} /> : docs.isError ? <NotAvailable path="/api/documents/deliverables" />
         : docs.data.length === 0 ? <EmptyState icon="file" title={t("ui.noDocuments")} body={t("ui.noDocumentsBody")} />
-        : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{docs.data.map((d) => <DocumentCard key={d.id} rec={d} />)}</div>)}
+        : <DataTable label={t("ui.documents")} rows={docs.data} rowKey={(d) => d.id} pageSize={20} initialSort={{ key: "created", dir: "desc" }}
+            search={(d) => `${d.name} ${d.file} ${d.format}`} searchPlaceholder={t("dash.searchFiles")}
+            columns={[
+              { key: "name", header: t("common.name"), sort: (d) => d.name.toLowerCase(), cell: (d) => { const fk = fileKind(d.file, d.format); return <span className="flex items-center gap-2.5"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-white" style={{ background: fk.color }}><Icon name={fk.icon} size={13} /></span><span className="min-w-0"><span className="block truncate font-medium">{d.name}</span><span className="block truncate text-[11px] text-[var(--faint)]">{d.file}</span></span></span>; } },
+              { key: "format", header: t("dash.format"), sort: (d) => d.format, cell: (d) => <span className="badge uppercase">{d.format}</span> },
+              { key: "ver", header: t("dash.version"), align: "right", hide: "md", sort: (d) => d.version, cell: (d) => `v${d.version}` },
+              { key: "size", header: t("dash.size"), align: "right", hide: "sm", sort: (d) => d.size ?? 0, cell: (d) => fmtBytes(d.size) || "–" },
+              { key: "valid", header: t("common.status"), hide: "md", sort: (d) => (d.validation?.ok === undefined ? 1 : d.validation.ok ? 2 : 0), cell: (d) => d.validation?.ok === undefined ? "–" : <StatusPill status={d.validation.ok ? "passed" : "failed"} /> },
+              { key: "created", header: t("dash.created"), align: "right", sort: (d) => d.created_at ?? "", cell: (d) => <span className="whitespace-nowrap text-[var(--muted)]">{fmtAgo(d.created_at)}</span> },
+              { key: "dl", header: <span className="sr-only">{t("ui.download")}</span>, align: "right", cell: (d) => <a className="btn btn-sm" href={safeUrl(d.download_url) ?? documents.downloadUrl(d.id)} download={d.file} aria-label={`${t("ui.download")}: ${d.name}`}><Icon name="download" size={12} /></a> },
+            ]}
+            detailTitle={(d) => d.name} detail={(d) => <div className="space-y-4"><DocumentCard rec={d} /><DetailList items={[[t("dash.format"), d.format], [t("dash.version"), `v${d.version}`], [t("dash.size"), fmtBytes(d.size) || "–"], [t("dash.created"), fmtWhen(d.created_at)], [t("dash.path"), <code key="p" className="break-all text-[12px]">{d.relative_path ?? d.file}</code>]]} /></div>} />)}
       {tab === "deliverables" && (o.missing ? <NotAvailable path="/api/v1/orchestrator/deliverables" description={t("ui.orchMissing")} />
         : dels.isPending ? <Skeleton lines={4} /> : dels.isError ? <ErrorLine error={dels.error} />
         : dels.data.length === 0 ? <EmptyState icon="folder" title={t("ui.noDeliverables")} body={t("ui.noDeliverablesBody")} />
-        : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{dels.data.map((d, i) => <DeliverableCard key={`${d.task_id}:${i}`} d={d} />)}</div>)}
+        : <DataTable label={t("ui.deliverables")} rows={dels.data.map((d, i) => ({ ...d, _k: `${d.task_id}:${i}` }))} rowKey={(d) => d._k} pageSize={20} initialSort={{ key: "created", dir: "desc" }}
+            search={(d) => `${d.title} ${d.path ?? ""} ${d.task_id}`} searchPlaceholder={t("dash.searchFiles")}
+            columns={[
+              { key: "title", header: t("common.name"), sort: (d) => d.title.toLowerCase(), cell: (d) => { const fk = fileKind(d.path ?? d.title, d.kind); return <span className="flex items-center gap-2.5"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-white" style={{ background: fk.color }}><Icon name={fk.icon} size={13} /></span><span className="line-clamp-1 font-medium">{d.title}</span></span>; } },
+              { key: "kind", header: t("dash.type"), sort: (d) => d.kind, cell: (d) => <span className="badge">{d.kind}</span> },
+              { key: "task", header: t("dash.task"), hide: "md", sort: (d) => d.task_id, cell: (d) => <code className="text-[11px] text-[var(--muted)]">{d.task_id}</code> },
+              { key: "created", header: t("dash.created"), align: "right", sort: (d) => d.created_at ?? 0, cell: (d) => <span className="text-[var(--muted)]">{fmtAgo(d.created_at)}</span> },
+            ]}
+            detailTitle={(d) => d.title} detail={(d) => <DeliverableCard d={d} />} />)}
       {tab === "media" && (media.isPending ? <Skeleton lines={4} /> : media.isError ? <ErrorLine error={media.error} />
         : mediaItems.length === 0 ? <EmptyState icon="image" title={t("ui.noMedia")} />
         : <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">{mediaItems.map((m) => <MediaFileCard key={m.path} name={m.name} url={m.url} kind={m.kind} size={m.size} />)}</div>)}
@@ -123,7 +155,7 @@ export function FilesScreen() {
 function Tile({ icon, title, ok, value, detail }: { icon: string; title: string; ok: boolean | null; value: string; detail?: ReactNode }) {
   return (
     <div className="card flex items-start gap-3">
-      <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${ok === null ? "bg-glass muted" : ok ? "bg-glass tone-ok" : "bg-glass tone-bad"}`}><Icon name={icon} /></span>
+      <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg ${ok === null ? "bg-glass muted" : ok ? "bg-glass tone-ok" : "bg-glass tone-bad"}`}><Icon name={icon} /></span>
       <div className="min-w-0 flex-1">
         <p className="muted text-xs">{title}</p>
         <p className="font-semibold">{value}</p>
@@ -193,7 +225,7 @@ export function WithSettingsTabs({ children }: { children: ReactNode }) {
 /* ================= Studio + all tools ================= */
 function HubCard({ to, icon, title, body, external = false }: { to: string; icon: string; title: string; body: string; external?: boolean }) {
   const inner = (<>
-    <span className="grid h-11 w-11 place-items-center rounded-xl text-ink" style={{ background: "linear-gradient(135deg,var(--accent),var(--accent-2))" }}><Icon name={icon} size={20} /></span>
+    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-line bg-[var(--panel-2)] text-[var(--text)]"><Icon name={icon} size={18} /></span>
     <span className="min-w-0"><span className="block font-semibold">{title}</span><span className="muted block text-sm">{body}</span></span>
     <Icon name={external ? "external" : "chevron"} className="muted ml-auto" />
   </>);
@@ -229,7 +261,7 @@ export function MoreHub() {
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
               {ROUTES.filter((r) => r.group === g && r.path !== "/more").map((r) => (
                 <NavLink key={r.path} to={r.path} className="card-hover flex items-center gap-2 !p-3 text-sm">
-                  <Icon name={r.icon} className="accent-text" />{t(`nav.${r.key}`)}
+                  <Icon name={r.icon} className="text-[var(--muted)]" />{t(`nav.${r.key}`, { defaultValue: t(`dash.n_${r.key}`) })}
                 </NavLink>
               ))}
             </div>

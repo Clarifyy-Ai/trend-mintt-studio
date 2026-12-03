@@ -16,6 +16,8 @@ interface UiState {
   theme: Theme;
   lang: Lang;
   sidebarOpen: boolean;
+  /** Desktop left nav collapsed to icons (persisted UI preference). */
+  navCollapsed: boolean;
   paletteOpen: boolean;
   helpOpen: boolean;
   activeConversation: string | null;
@@ -30,6 +32,7 @@ interface UiState {
   setTheme: (t: Theme) => void;
   setLang: (l: Lang) => void;
   setSidebar: (open: boolean) => void;
+  setNavCollapsed: (v: boolean) => void;
   setPalette: (open: boolean) => void;
   setHelp: (open: boolean) => void;
   setConversation: (id: string | null) => void;
@@ -44,6 +47,7 @@ export const useUi = create<UiState>((set) => ({
   theme: (read("tmi.theme", "dark") === "light" ? "light" : "dark"),
   lang: (read("tmi.lang", "en") === "te" ? "te" : "en"),
   sidebarOpen: false,
+  navCollapsed: read("tmi.navCollapsed", "0") === "1",
   paletteOpen: false,
   helpOpen: false,
   activeConversation: null,
@@ -54,6 +58,7 @@ export const useUi = create<UiState>((set) => ({
   setTheme: (theme) => { write("tmi.theme", theme); set({ theme }); },
   setLang: (lang) => { write("tmi.lang", lang); set({ lang }); },
   setSidebar: (sidebarOpen) => set({ sidebarOpen }),
+  setNavCollapsed: (navCollapsed) => { write("tmi.navCollapsed", navCollapsed ? "1" : "0"); set({ navCollapsed }); },
   setPalette: (paletteOpen) => set({ paletteOpen }),
   setHelp: (helpOpen) => set({ helpOpen }),
   setConversation: (activeConversation) => set({ activeConversation }),

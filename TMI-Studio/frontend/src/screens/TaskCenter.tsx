@@ -11,6 +11,7 @@ import { ApprovalCard, ConfirmCard, SecretCard } from "../components/cards";
 import {
   Avatar, EmptyState, ErrorLine, Loading, Markdown, NotAvailable, Screen, Segmented, Skeleton, StatusPill, Tabs, fmtAgo, fmtUsd, fmtWhen,
 } from "../components/common";
+import { DataTable, type Col } from "../components/DataTable";
 import { DeliverableCard } from "../components/Deliverables";
 import { Icon } from "../components/Icon";
 import { CONTROL_TOOL, useActivity, useUi } from "../state/ui";
@@ -254,20 +255,25 @@ export function TaskTimeline({ id, compact = false }: { id: string; compact?: bo
   const final = task.outputs?.final;
   return (
     <div className="space-y-4">
-      <header className="space-y-2">
+      <header className="space-y-3 rounded-tm border border-line bg-[var(--panel-2)] p-4">
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill status={String(task.status)} />
-          <span className="chip">{task.mode}</span>
-          <span className="muted text-xs">{fmtWhen(task.created_at)}</span>
+          <span className="badge">{task.mode || "auto"}</span>
+          <span className="ml-auto text-[11px] text-[var(--muted)] tnum">{fmtWhen(task.created_at)}</span>
         </div>
-        <p className="font-semibold leading-snug">{task.request}</p>
+        <p className="text-[15px] font-semibold leading-snug">{task.request}</p>
+        <dl className="grid grid-cols-3 gap-3 border-y border-line py-3 text-[12px]">
+          <div><dt className="text-[var(--muted)]">{t("dash.cost")}</dt><dd className="tnum text-[15px] font-semibold">{fmtUsd(task.usage?.cost_usd ?? 0)}</dd></div>
+          <div><dt className="text-[var(--muted)]">{t("dash.tokens")}</dt><dd className="tnum text-[15px] font-semibold">{((task.usage?.input_tokens ?? 0) + (task.usage?.output_tokens ?? 0)).toLocaleString()}</dd></div>
+          <div><dt className="text-[var(--muted)]">{t("dash.steps")}</dt><dd className="tnum text-[15px] font-semibold">{(task.plan?.subtasks ?? []).filter((x) => x.status === "done").length} / {(task.plan?.subtasks ?? []).length}</dd></div>
+        </dl>
         {task.plan?.summary && <p className="muted text-sm">{task.plan.summary}</p>}
         <div className="progress" role="progressbar" aria-label={t("jobs.progress")} aria-valuenow={Math.round(task.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
           <div style={{ width: `${Math.round(task.progress * 100)}%` }} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TaskControls task={task} small />
-          {task.usage && <span className="muted text-xs">{t("ui.tokens", { n: task.usage.input_tokens + task.usage.output_tokens })} · {fmtUsd(task.usage.cost_usd)}</span>}
+          <code className="text-[11px] text-[var(--faint)]">{task.id}</code>
         </div>
         {task.notice && <p className="muted text-xs">{task.notice}</p>}
         {task.status === "needs_user_input" && <p className="text-sm">{t("ui.needsInput")}</p>}
@@ -322,34 +328,42 @@ const FILTERS = ["active", "waiting", "done", "all"] as const;
 type Filter = (typeof FILTERS)[number];
 const match = (f: Filter, s: string) => f === "all" || (f === "active" ? isTaskLive(s) : f === "waiting" ? ["awaiting_approval", "paused", "blocked", "needs_user_input"].includes(s) : TERMINAL_TASK.includes(s));
 
+const TASK_TABS = (t: (k: string) => string) => [{ to: "/tasks", label: t("ui.agentTasks"), icon: "agents" }, { to: "/tasks/history", label: t("ui.history"), icon: "book" }, { to: "/jobs", label: t("nav.jobs"), icon: "tasks" }];
+
 export function TaskCenter() {
   const { t } = useTranslation();
   const o = useOrchestrator();
   const { activeTask, openTask, setChatMode } = useUi();
   const [filter, setFilter] = useState<Filter>("all");
-  const tasks = useQuery({ queryKey: ["orch", "tasks", ""], queryFn: () => orch.tasks("", 100), enabled: o.available, refetchInterval: 5000 });
+  const tasks = useQuery({ queryKey: ["orch", "tasks", ""], queryFn: () => orch.tasks("", 200), enabled: o.available, refetchInterval: 5000 });
   const list = (tasks.data ?? []).filter((x) => match(filter, String(x.status)));
-  const sel = activeTask ?? list[0]?.id ?? null;
+  const byId = new Map(o.agents.map((a) => [a.id, a]));
+  const cols: Col<OrchTask>[] = [
+    { key: "request", header: t("dash.task"), sort: (x) => x.request.toLowerCase(), cell: (x) => (
+      <span className="block max-w-[520px]"><span className="line-clamp-1 font-medium">{x.request}</span><code className="text-[11px] text-[var(--faint)]">{x.id}</code></span>) },
+    { key: "status", header: t("common.status"), sort: (x) => String(x.status), cell: (x) => <StatusPill status={String(x.status)} /> },
+    { key: "agents", header: t("nav.agents"), hide: "md", sort: (x) => (x.agents ?? []).length, cell: (x) => {
+      const ag = (x.agents ?? []).map((id) => byId.get(id)).filter((a): a is OrchAgent => !!a);
+      return <span className="flex -space-x-1.5">{ag.slice(0, 4).map((a) => <span key={a.id} title={a.name}><Avatar name={a.name} emoji={a.avatar} color={a.color} size={22} /></span>)}{ag.length === 0 && <span className="text-[var(--faint)]">–</span>}</span>;
+    } },
+    { key: "progress", header: t("jobs.progress"), hide: "lg", sort: (x) => x.progress, className: "w-[140px]", cell: (x) => (
+      <span className="flex items-center gap-2"><span className="meter"><span className="block h-full rounded-full" style={{ width: `${Math.round(x.progress * 100)}%`, background: "var(--chart-1)" }} /></span><span className="tnum w-8 text-right text-[11px] text-[var(--muted)]">{Math.round(x.progress * 100)}%</span></span>) },
+    { key: "cost", header: t("dash.cost"), align: "right", hide: "sm", sort: (x) => x.usage?.cost_usd ?? 0, cell: (x) => fmtUsd(x.usage?.cost_usd ?? 0) },
+    { key: "updated", header: t("common.updated"), align: "right", sort: (x) => x.updated_at ?? 0, cell: (x) => <span className="whitespace-nowrap text-[var(--muted)]">{fmtAgo(x.updated_at)}</span> },
+  ];
   return (
     <Screen wide title={t("nav.tasks")} subtitle={t("ui.tasksSubtitle")}
-      actions={<NavLink to="/" className="btn-primary" onClick={() => setChatMode("task")}><Icon name="plus" size={15} />{t("ui.newTask")}</NavLink>}>
-      <Tabs label={t("nav.tasks")} tabs={[{ to: "/tasks", label: t("ui.agentTasks"), icon: "agents" }, { to: "/tasks/history", label: t("ui.history"), icon: "book" }, { to: "/jobs", label: t("nav.jobs"), icon: "tasks" }]} />
+      actions={<NavLink to="/chat" className="btn-primary" onClick={() => setChatMode("task")}><Icon name="plus" size={15} />{t("ui.newTask")}</NavLink>}>
+      <Tabs label={t("nav.tasks")} tabs={TASK_TABS(t)} />
       {o.loading ? <Loading /> : o.missing ? <NotAvailable path="/api/v1/orchestrator/tasks" description={t("ui.orchMissing")} /> : (
-        <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
-          <div className="space-y-2">
-            <Segmented label={t("common.status")} value={filter} onChange={setFilter} options={FILTERS.map((f) => ({ value: f, label: t(`ui.f_${f}`) }))} />
-            <ErrorLine error={tasks.error} />
-            {tasks.isPending && <Skeleton lines={4} />}
-            {tasks.data && list.length === 0 && <EmptyState icon="tasks" title={t("ui.noTasks")} body={t("ui.noTasksBody")} />}
-            <ul className="space-y-1">{list.map((x) => <li key={x.id}><TaskRow task={x} agents={o.agents} active={x.id === sel} onClick={() => useUi.setState({ activeTask: x.id })} /></li>)}</ul>
-          </div>
-          <div className="card min-h-[300px]">
-            {sel ? <>
-              <div className="mb-3 flex justify-end"><button type="button" className="btn btn-sm" onClick={() => openTask(sel)}><Icon name="panel" size={13} />{t("ui.openInPanel")}</button></div>
-              <TaskTimeline id={sel} />
-            </> : <EmptyState icon="tasks" title={t("common.selectItem")} />}
-          </div>
-        </div>
+        <DataTable label={t("nav.tasks")} rows={list} rowKey={(x) => x.id} columns={cols} loading={tasks.isPending} error={tasks.error} onRetry={() => void tasks.refetch()}
+          initialSort={{ key: "updated", dir: "desc" }} pageSize={20} selectedKey={activeTask}
+          search={(x) => `${x.request} ${x.id} ${x.status}`} searchPlaceholder={t("dash.searchTasks")}
+          toolbar={<Segmented label={t("common.status")} value={filter} onChange={setFilter} options={FILTERS.map((f) => ({ value: f, label: t(`ui.f_${f}`) }))} />}
+          empty={<EmptyState icon="tasks" title={t("ui.noTasks")} body={t("ui.noTasksBody")} />}
+          detailTitle={(x) => <span className="flex items-center gap-2"><Icon name="tasks" size={15} />{t("ui.agentTask")}<code className="text-[11px] font-normal text-[var(--faint)]">{x.id}</code></span>}
+          detailActions={(x) => <button type="button" className="btn btn-sm" onClick={() => openTask(x.id)}><Icon name="panel" size={13} />{t("ui.openInPanel")}</button>}
+          detail={(x) => <TaskTimeline id={x.id} compact />} />
       )}
     </Screen>
   );
@@ -359,28 +373,31 @@ export function TaskCenter() {
 export function TaskHistory() {
   const { t } = useTranslation();
   const tasks = useQuery({ queryKey: ["tasks"], queryFn: api.tasks.list, refetchInterval: 8000 });
-  const [open, setOpen] = useState<string | null>(null);
-  const detail = useQuery({ queryKey: ["task", open], queryFn: () => api.tasks.get(open!), enabled: !!open });
+  type Rec = NonNullable<typeof tasks.data>[number];
   return (
     <Screen wide title={t("nav.tasks")} subtitle={t("ui.historySubtitle")}>
-      <Tabs label={t("nav.tasks")} tabs={[{ to: "/tasks", label: t("ui.agentTasks"), icon: "agents" }, { to: "/tasks/history", label: t("ui.history"), icon: "book" }, { to: "/jobs", label: t("nav.jobs"), icon: "tasks" }]} />
-      {tasks.isPending && <Skeleton lines={4} />}
-      <ErrorLine error={tasks.error} />
-      {tasks.data?.length === 0 && <EmptyState icon="book" title={t("tasks.empty")} />}
-      <ul className="space-y-2">
-        {tasks.data?.map((x) => (
-          <li key={x.id} className="card !p-3">
-            <button type="button" className="flex w-full items-center gap-3 text-left" aria-expanded={open === x.id} onClick={() => setOpen(open === x.id ? null : x.id)}>
-              <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{x.kind}</span><span className="muted line-clamp-1 text-sm">{x.request}</span></span>
-              <span className="muted text-xs">{x.provider} · {fmtAgo(x.updated ?? x.created)}</span>
-              {x.status && <StatusPill status={x.status} />}
-            </button>
-            {open === x.id && (detail.isPending ? <Loading /> : <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-glass p-2 font-mono text-xs">{JSON.stringify(detail.data, null, 2)}</pre>)}
-          </li>
-        ))}
-      </ul>
+      <Tabs label={t("nav.tasks")} tabs={TASK_TABS(t)} />
+      <DataTable<Rec> label={t("ui.history")} rows={tasks.data} rowKey={(x) => x.id} loading={tasks.isPending} error={tasks.error} onRetry={() => void tasks.refetch()}
+        initialSort={{ key: "when", dir: "desc" }} pageSize={20} search={(x) => `${x.kind} ${x.request} ${x.provider}`} searchPlaceholder={t("dash.searchTasks")}
+        empty={t("tasks.empty")}
+        columns={[
+          { key: "kind", header: t("dash.type"), sort: (x) => x.kind, cell: (x) => <span className="font-medium">{x.kind}</span> },
+          { key: "req", header: t("dash.task"), sort: (x) => x.request, cell: (x) => <span className="line-clamp-1 max-w-[480px] text-[var(--muted)]">{x.request}</span> },
+          { key: "provider", header: t("dash.provider"), hide: "md", sort: (x) => x.provider ?? "", cell: (x) => x.provider || "–" },
+          { key: "status", header: t("common.status"), sort: (x) => x.status ?? "", cell: (x) => (x.status ? <StatusPill status={x.status} /> : "–") },
+          { key: "when", header: t("common.updated"), align: "right", sort: (x) => String(x.updated ?? x.created ?? ""), cell: (x) => <span className="whitespace-nowrap text-[var(--muted)]">{fmtAgo(x.updated ?? x.created)}</span> },
+        ]}
+        detailTitle={(x) => x.kind}
+        detail={(x) => <TaskRecordDetail id={x.id} />} />
     </Screen>
   );
+}
+
+function TaskRecordDetail({ id }: { id: string }) {
+  const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.tasks.get(id) });
+  if (detail.isPending) return <Loading />;
+  if (detail.isError) return <ErrorLine error={detail.error} />;
+  return <pre className="overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[var(--panel-2)] p-3 font-mono text-xs">{JSON.stringify(detail.data, null, 2)}</pre>;
 }
 
 /** Right-hand panel: the selected task, or the list of live ones. */

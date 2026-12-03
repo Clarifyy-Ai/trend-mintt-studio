@@ -1,4 +1,5 @@
-"""Routine store + engine (<data_dir>/routines/{routines,approvals,idempotency,filewatch}.json).
+"""Routine store + engine (application DB json_documents "routines/{routines,approvals,idempotency,filewatch}.json";
+the JSON files under <data_dir>/routines are imported once and kept as rollback mirrors).
 
 Flow of one run:  trigger -> context -> condition -> action (agent / skill / tool steps) ->
 validate -> record + notify.
@@ -203,23 +204,34 @@ class RoutineEngine:
                 pass
 
     # ---------------------------------------------------------------- io ---
+    # Storage: the application DB (json_documents "routines/<file>"); each <root>/<file>.json is imported
+    # once and then kept as a mirror for rollback (tmi.db_core.docstore).
+    def _docs(self):
+        from tmi.db_core import app_db_path, docstore_for
+        base = self.root.parent if self.root.name == "routines" else self.root
+        return docstore_for(app_db_path(base))
+
+    def _doc_key(self, name: str) -> str:
+        return "routines/" + name if self.root.name == "routines" else f"routines[{self.root.name}]/{name}"
+
     def _load(self, name: str) -> dict:
-        try:
-            return json.loads((self.root / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        data = self._docs().get(self._doc_key(name), {}, legacy_json=self.root / name)
+        return data if isinstance(data, dict) else {}
+
+    def _save(self, name: str, data: dict) -> None:
+        self._docs().put(self._doc_key(name), data, mirror=self.root / name)
 
     def _routines(self) -> dict:
         return self._load("routines.json")
 
     def _save_routines(self, data: dict) -> None:
-        _atomic_json(self.root / "routines.json", data)
+        self._save("routines.json", data)
 
     def _approvals(self) -> dict:
         return self._load("approvals.json")
 
     def _save_approvals(self, data: dict) -> None:
-        _atomic_json(self.root / "approvals.json", data)
+        self._save("approvals.json", data)
 
     def _notify(self, event: str, title: str, body: str = "", data: dict | None = None) -> None:
         if self.notifier:
@@ -521,7 +533,7 @@ class RoutineEngine:
             for name in ("idempotency.json", "filewatch.json"):
                 side = self._load(name)
                 if side.pop(rid, None) is not None:
-                    _atomic_json(self.root / name, side)
+                    self._save(name, side)
         return True
 
     def history(self, rid: str) -> list[dict]:
@@ -559,7 +571,7 @@ class RoutineEngine:
             cutoff = now - IDEMPOTENCY_TTL
             live = sorted(((k, v) for k, v in keys.items() if _dt(v["at"]) >= cutoff), key=lambda kv: kv[1]["at"])
             data[rid] = dict(live[-IDEMPOTENCY_CAP:])
-            _atomic_json(self.root / "idempotency.json", data)
+            self._save("idempotency.json", data)
         return None
 
     def _rate_limited(self, r: dict, now: datetime) -> bool:
@@ -836,8 +848,8 @@ class RoutineEngine:
     # ------------------------------------------------------------- events ---
     def _event_names(self) -> set[str]:
         try:
-            mtime = (self.root / "routines.json").stat().st_mtime
-        except OSError:
+            mtime = float(self._docs().revision(self._doc_key("routines.json")))
+        except Exception:  # noqa: BLE001
             return set()
         if self._event_cache[0] != mtime:
             names = {r["trigger"].get("event") for r in self._routines().values()
@@ -960,7 +972,7 @@ class RoutineEngine:
         with self._lock:
             data = self._load("filewatch.json")
             data[rid] = {"path": trig["path"], "files": seen}
-            _atomic_json(self.root / "filewatch.json", data)
+            self._save("filewatch.json", data)
 
     def poll_files(self, *, dispatch: bool = False) -> list[dict]:
         """Fire file-trigger routines for files that appeared since the last poll and have settled."""
@@ -995,7 +1007,7 @@ class RoutineEngine:
                 data = self._load("filewatch.json")
                 if rid in data:
                     data[rid]["files"] = known
-                    _atomic_json(self.root / "filewatch.json", data)
+                    self._save("filewatch.json", data)
             for rel, size, mtime_ns, mtime in new:
                 full = Path(trig["path"]) / rel
                 payload = {"path": str(full), "name": full.name, "relative": rel, "folder": trig["path"],

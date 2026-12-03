@@ -73,11 +73,11 @@ export function StatusPill({ status }: { status: string }) {
 
 export function Screen({ title, subtitle, actions, children, wide = false }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <section className={`mx-auto w-full ${wide ? "max-w-7xl" : "max-w-5xl"} p-4 md:p-6`} aria-labelledby="screen-title">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <section className={`mx-auto w-full ${wide ? "max-w-[1400px]" : "max-w-[1100px]"} px-4 py-5 md:px-8 md:py-7`} aria-labelledby="screen-title">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 id="screen-title" className="text-xl font-bold tracking-tight md:text-2xl">{title}</h1>
-          {subtitle && <p className="muted mt-1 text-sm">{subtitle}</p>}
+          <h1 id="screen-title" className="text-[22px] font-semibold tracking-tight">{title}</h1>
+          {subtitle && <p className="muted mt-1 text-[13px]">{subtitle}</p>}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
@@ -117,7 +117,7 @@ export function DisabledHint({ label, reason, icon, small = false }: { label: st
 
 export function Tabs({ tabs, label }: { tabs: { to: string; label: string; icon?: string; badge?: number }[]; label: string }) {
   return (
-    <nav className="mb-5 flex gap-1 overflow-x-auto border-b border-line" aria-label={label}>
+    <nav className="mb-5 flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line" aria-label={label}>
       {tabs.map((tb) => (
         <NavLink key={tb.to} to={tb.to} end className={({ isActive }) => `tab ${isActive ? "tab-active" : ""}`}>
           {tb.icon && <Icon name={tb.icon} size={15} />}{tb.label}
@@ -146,7 +146,7 @@ export function Skeleton({ lines = 3 }: { lines?: number }) {
 export function EmptyState({ icon = "sparkle", title, body, action }: { icon?: string; title: string; body?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center rounded-tm border border-dashed border-line px-6 py-10 text-center">
-      <span className="mb-3 grid h-12 w-12 place-items-center rounded-full bg-glass text-accent"><Icon name={icon} size={22} /></span>
+      <span className="mb-3 grid h-10 w-10 place-items-center rounded-lg border border-line bg-panel text-[var(--muted)]"><Icon name={icon} size={18} /></span>
       <p className="font-semibold">{title}</p>
       {body && <p className="muted mt-1 max-w-md text-sm">{body}</p>}
       {action && <div className="mt-4">{action}</div>}
@@ -181,5 +181,5 @@ export function Loading() {
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="muted py-4">{children}</p>;
+  return <p className="muted rounded-tm border border-dashed border-line px-4 py-8 text-center text-[13px]">{children}</p>;
 }

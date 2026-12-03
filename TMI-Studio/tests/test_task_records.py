@@ -32,7 +32,7 @@ def test_redaction_and_input_names_only(tmp_path):
     st = tr.TaskStore(tmp_path, secrets=[KEY])
     st.create("t", request=f"use {KEY} please", inputs=[str(tmp_path / "secret" / "a.png")])
     st.update("t", errors={"error": f"bad key {KEY}"})
-    raw = (tmp_path / "tasks.db").read_bytes()
+    raw = b"".join(p.read_bytes() for p in (st.path, st.path.with_name(st.path.name + "-wal")) if p.exists())
     assert KEY.encode() not in raw
     rec = st.get("t")
     assert rec["inputs"] == ["a.png"] and KEY not in json.dumps(rec)

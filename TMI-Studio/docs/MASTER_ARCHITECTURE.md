@@ -114,25 +114,27 @@ One process: uvicorn thread + pywebview main thread; `JobRunner` lane threads; `
 | Two schedulers | Not in scope | `scheduler.py` and routines both still exist (routines got a real runner earlier). |
 | Two job systems | **Done (option "stop the idle one")** | `JobRunner` is the job system; `tmi.queue` worker not started. **Deferred:** durable lease-based queue for crash-resume. |
 | Three approval stores | **Done (one inbox)** | studio.db is the source of truth; owner_gate (`tmi.db`) and `routines/approvals.json` remain as adapters/views because their executors/resumers need their own state. |
-| Multiple SQLite DBs | **Documented** (§7) | No file was moved (not safe without a migration + owner backup). |
+| Multiple SQLite DBs | **Done (2026-12-03)** | `tasks.db` and `orchestrator.db` consolidated into `studio.db` by a one-time copy migration (old files kept as `*.migrated.bak`); schedules/budgets/routines JSON moved into SQLite; versioned migrations, backups and restore in `tmi/db_core` (docs/DATABASE.md). |
 
 ## 7. SQLite files (single data dir)
 
 All live under the one data dir (`./data` dev, `%LOCALAPPDATA%\TrendMinttStudio\data` packaged, `TMI_DATA_DIR` override).
-Nothing outside it is written; no file was moved in this round.
+Full details, ER diagram, migrations and backup/restore: **docs/DATABASE.md**. All files open through
+`tmi/db_core` (WAL, foreign keys, busy timeout, synchronous=NORMAL) and are versioned by its migration runner.
 
 | File | Owner module | Contents |
 |---|---|---|
-| `studio.db` | `tmi/db.py` | agents, conversations, messages, jobs (JobRunner), **approvals (the one inbox)**, ledger, tool_executions, universal_tasks |
+| `studio.db` (**application DB**) | `tmi/db.py` + `tmi/db_core` | agents, conversations, messages, jobs (JobRunner), **approvals (the one inbox)**, ledger, tool_executions, audit_events, model_usage, universal_tasks, `task_records` (was `tasks.db`), `orch_*` (was `orchestrator.db`), `json_documents` (schedules, budgets, routines; the JSON files are rollback mirrors) |
 | `tmi.db` | `tmi/store` (SQLAlchemy + Alembic) | queue_jobs (views), records, owner_gate approval cards (mirrored into `studio.db`) |
 | `memory/memory_v2.db` | `tmi/memory/store.py` via `tmi/memory/unified.py` | the one memory store: facts, profile, journal, workstreams, transcripts |
 | `memory.db` | `tmi/memory_store.py` (legacy) | read once for migration, then unused |
-| `tasks.db` | `tmi/task_records.py` | universal task records / evidence |
-| `orchestrator.db` | `tmi/orchestrator/store.py` | multi-agent tasks + checkpoints |
+| `tasks.db` → `tasks.db.migrated.bak` | (legacy) | copied once into `studio.db` `task_records`, kept read-only |
+| `orchestrator.db` → `orchestrator.db.migrated.bak` | (legacy) | copied once into `studio.db` `orch_*`, kept read-only |
 | `library/library.db` | `tmi/library/store.py` | library index (blobs under `library/blobs`) |
 | `notifications/notifications.db` | `tmi/notifications/store.py` | notifications |
 
-Rule for new work: no new standalone SQLite files; new tables go to `tmi.db` (Alembic) or, for chat-path state, `studio.db`.
+Rule for new work: no new standalone SQLite files; new tables go to `studio.db` as a numbered migration in
+`tmi/db_core/schemas.py` (or `tmi.db` via Alembic for the SQLAlchemy store).
 
 Test run (2026-11-30, `tools/run_tests_windows.py`): core 1064 passed, 4 skipped, 2 failed; GUI groups 3/3 passed.
 Both failures (`test_web_api::test_terminal_mode_propose_approve_run_and_block`,

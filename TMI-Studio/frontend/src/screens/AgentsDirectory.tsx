@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/adapter";
 import { orch, useOrchestrator, type AgentInput, type OrchAgent } from "../api/orchestrator";
 import { Avatar, DisabledHint, EmptyState, ErrorLine, Loading, Screen, Segmented, Skeleton, fmtUsd } from "../components/common";
+import { DataTable } from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useUi } from "../state/ui";
 
@@ -84,35 +85,19 @@ function AgentForm({ initial, onClose }: { initial: OrchAgent | null; onClose: (
   );
 }
 
-function AgentCard({ a, onEdit }: { a: OrchAgent; onEdit: () => void }) {
+function AgentActions({ a, onEdit }: { a: OrchAgent; onEdit: () => void }) {
   const { t } = useTranslation();
   const nav = useNavigate();
   const qc = useQueryClient();
   const { setTaskAgent, setChatMode } = useUi();
   const del = useMutation({ mutationFn: () => orch.deleteAgent(a.id), onSuccess: () => void qc.invalidateQueries({ queryKey: ["orch", "agents"] }) });
   return (
-    <article className="card-hover flex flex-col gap-3" aria-labelledby={`ag-${a.id}`}>
-      <div className="flex items-start gap-3">
-        <Avatar name={a.name} emoji={a.avatar} color={a.color} size={44} />
-        <div className="min-w-0 flex-1">
-          <h2 id={`ag-${a.id}`} className="font-semibold">{a.name}</h2>
-          <p className="muted text-xs">{a.role}{a.builtin ? ` · ${t("ui.builtin")}` : ` · ${t("ui.custom")}`}</p>
-        </div>
-      </div>
-      {a.description && <p className="muted line-clamp-2 text-sm">{a.description}</p>}
-      <div className="flex flex-wrap gap-1">
-        {(a.tools ?? []).slice(0, 5).map((x) => <span key={x} className="chip"><code>{x}</code></span>)}
-        {(a.tools ?? []).length > 5 && <span className="chip">+{(a.tools ?? []).length - 5}</span>}
-        {(a.tools ?? []).length === 0 && <span className="chip">{t("ui.noTools")}</span>}
-      </div>
-      <p className="muted text-xs">{t("ui.model")}: {a.model ?? "auto"} · {t("ui.budget")}: {fmtUsd(a.budget_usd ?? 0, 2)}</p>
-      <div className="mt-auto flex flex-wrap gap-1.5">
-        <button type="button" className="btn-primary btn-sm" onClick={() => { setTaskAgent(a.id); setChatMode("task"); nav("/"); }}><Icon name="chat" size={13} />{t("ui.assignTask")}</button>
-        <button type="button" className="btn btn-sm" onClick={onEdit}><Icon name={a.builtin ? "info" : "edit"} size={13} />{a.builtin ? t("common.details") : t("ui.edit")}</button>
-        {!a.builtin && <button type="button" className="btn-danger btn-sm" disabled={del.isPending} onClick={() => { if (window.confirm(t("common.confirmDelete"))) del.mutate(); }}><Icon name="trash" size={13} />{t("common.delete")}</button>}
-      </div>
+    <div className="flex flex-wrap justify-end gap-1.5">
+      <button type="button" className="btn btn-sm" onClick={() => { setTaskAgent(a.id); setChatMode("task"); nav("/chat"); }}><Icon name="chat" size={13} />{t("ui.assignTask")}</button>
+      <button type="button" className="btn btn-sm" onClick={onEdit} aria-label={`${a.builtin ? t("common.details") : t("ui.edit")}: ${a.name}`}><Icon name={a.builtin ? "info" : "edit"} size={13} />{a.builtin ? t("common.details") : t("ui.edit")}</button>
+      {!a.builtin && <button type="button" className="btn-danger btn-sm" disabled={del.isPending} aria-label={`${t("common.delete")}: ${a.name}`} onClick={() => { if (window.confirm(t("common.confirmDelete"))) del.mutate(); }}><Icon name="trash" size={13} /></button>}
       <ErrorLine error={del.error} />
-    </article>
+    </div>
   );
 }
 
@@ -178,14 +163,24 @@ export default function AgentsDirectory() {
       <ErrorLine error={o.error} />
       {o.available && (
         <>
-          <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             <Segmented label={t("ui.filter")} value={kind} onChange={setKind} options={[{ value: "all", label: t("ui.f_all") }, { value: "builtin", label: t("ui.builtin") }, { value: "custom", label: t("ui.custom") }]} />
             <label className="sr-only" htmlFor="agent-q">{t("common.search")}</label>
             <input id="agent-q" type="search" className="input max-w-xs" placeholder={t("common.search")} value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
-          {list.length === 0 ? <EmptyState icon="agents" title={t("ui.noAgents")} action={<button type="button" className="btn-primary" onClick={() => setEditing("new")}>{t("ui.newAgent")}</button>} /> : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{list.map((a) => <AgentCard key={a.id} a={a} onEdit={() => setEditing(a)} />)}</div>
-          )}
+          <DataTable label={t("nav.agents")} rows={list} rowKey={(a) => a.id} pageSize={20} initialSort={{ key: "name", dir: "asc" }} onRowClick={(a) => setEditing(a)}
+            empty={<EmptyState icon="agents" title={t("ui.noAgents")} action={<button type="button" className="btn-primary" onClick={() => setEditing("new")}>{t("ui.newAgent")}</button>} />}
+            columns={[
+              { key: "name", header: t("common.name"), sort: (a) => a.name.toLowerCase(), cell: (a) => (
+                <span className="flex items-center gap-3"><Avatar name={a.name} emoji={a.avatar} color={a.color} size={30} />
+                  <span className="min-w-0"><span className="block font-medium">{a.name}</span><span className="block max-w-[360px] truncate text-[12px] text-[var(--muted)]">{a.description || a.role}</span></span></span>) },
+              { key: "role", header: t("dash.role"), hide: "lg", sort: (a) => a.role ?? "", cell: (a) => <span className="text-[var(--muted)]">{a.role || "–"}</span> },
+              { key: "type", header: t("dash.type"), sort: (a) => (a.builtin ? 0 : 1), cell: (a) => <span className="badge">{a.builtin ? t("ui.builtin") : t("ui.custom")}</span> },
+              { key: "model", header: t("ui.model"), hide: "md", sort: (a) => a.model ?? "auto", cell: (a) => <code className="text-[12px]">{a.model ?? "auto"}</code> },
+              { key: "tools", header: t("ui.tools"), align: "right", hide: "md", sort: (a) => (a.tools ?? []).length, cell: (a) => (a.tools ?? []).length },
+              { key: "budget", header: t("ui.budget"), align: "right", hide: "lg", sort: (a) => a.budget_usd ?? 0, cell: (a) => fmtUsd(a.budget_usd ?? 0, 2) },
+              { key: "act", header: <span className="sr-only">{t("common.actions", { defaultValue: "Actions" })}</span>, align: "right", cell: (a) => <AgentActions a={a} onEdit={() => setEditing(a)} /> },
+            ]} />
         </>
       )}
       <Dialog.Root open={editing !== null} onOpenChange={(v) => { if (!v) setEditing(null); }}>

@@ -38,6 +38,9 @@ const WithSettingsTabs = lazy(() => H().then((m) => ({ default: m.WithSettingsTa
 const TaskCenter = pick(TC, "TaskCenter");
 const TaskHistory = pick(TC, "TaskHistory");
 const AgentsDirectory = lazy(() => import("./screens/AgentsDirectory"));
+const Home = lazy(() => import("./screens/Home"));
+const Spend = lazy(() => import("./screens/Spend"));
+const ComputerScreen = lazy(() => import("./screens/ComputerScreen"));
 
 const FEATURES: [string, string][] = [
   ["/approvals/actions", "ApprovalsInbox"], ["/memory", "MemoryScreen"], ["/skills", "SkillsScreen"], ["/routines", "RoutinesScreen"],
@@ -98,7 +101,10 @@ export default function App() {
           <ScreenBoundary>
           <Suspense fallback={<div className="p-6"><Loading /></div>}>
             <Routes>
-              <Route path="/" element={<Chat />} />
+              <Route path="/" element={<Home />} />
+              <Route path="/chat" element={<Chat />} />
+              <Route path="/spend" element={<Spend />} />
+              <Route path="/computer" element={<ComputerScreen />} />
               <Route path="/agents" element={<AgentsDirectory />} />
               <Route path="/tasks" element={<TaskCenter />} />
               <Route path="/tasks/history" element={<TaskHistory />} />
@@ -118,7 +124,7 @@ export default function App() {
               <Route path="/documentary" element={<Documentary />} />
               {FEATURE_EL.map(({ path, C }) => <Route key={path} path={path} element={<C />} />)}
               <Route path="/onboarding" element={<Shell titleKey="nav.onboarding" path="/me" descKey="shell.onboarding" />} />
-              <Route path="*" element={<Chat />} />
+              <Route path="*" element={<Home />} />
             </Routes>
           </Suspense>
           </ScreenBoundary>

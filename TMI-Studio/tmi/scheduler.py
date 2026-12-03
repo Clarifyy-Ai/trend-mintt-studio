@@ -5,7 +5,7 @@ the same thread as tmi.routines.RoutineEngine, and run through the same agent en
 (tmi.auto_agent.run_scheduled) as routine runs. New automation should use routines
 (/api/v1/routines), which add event/webhook/file triggers, conditions, retries and idempotency.
 
-Schedules live in <data_dir>/schedules.json (atomic writes). A Scheduler thread
+Schedules live in the application DB (studio.db, json_documents; schedules.json is a mirror). A Scheduler thread
 ticks every 30s and calls run_callback(schedule) when one is due. Times are naive
 local datetimes. Scheduled runs carry require_confirm_irreversible=True and a
 per-run budget cap (max_cost_usd, default 0 = free/Ollama only).
@@ -13,10 +13,7 @@ per-run budget cap (max_cost_usd, default 0 = free/Ollama only).
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import tempfile
 import threading
 import time
 import uuid
@@ -127,7 +124,7 @@ def _dt(text) -> datetime | None:
 
 # ------------------------------------------------------------------ store ----
 class ScheduleStore:
-    """JSON-backed schedule list with atomic writes. Thread-safe."""
+    """Schedule list stored transactionally in SQLite (tmi.db_core.docstore). Thread-safe."""
 
     EDITABLE = ("name", "prompt", "schedule", "enabled", "max_cost_usd", "agent_id")
 
@@ -136,34 +133,21 @@ class ScheduleStore:
         self.clock = clock
         self.lock = threading.RLock()
 
+    DOC_KEY = "schedules"
+
+    def _docs(self):
+        from tmi.db_core import app_db_path, docstore_for
+        return docstore_for(app_db_path(self.path.parent))
+
     def _load(self) -> list[dict]:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data.get("schedules", []) if isinstance(data, dict) else []
-        except (OSError, ValueError):
-            return []
+        """Schedules live in the application DB (json_documents 'schedules'); schedules.json is imported
+        once and then kept as a read-only-for-us mirror for rollback."""
+        data = self._docs().get(self.DOC_KEY, {}, legacy_json=self.path)
+        items = data.get("schedules", []) if isinstance(data, dict) else []
+        return items if isinstance(items, list) else []
 
     def _save(self, items: list[dict]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".schedules-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"version": 1, "schedules": items}, fh, indent=2)
-            for attempt in range(10):  # Windows/OneDrive may briefly lock the target
-                try:
-                    os.replace(tmp, self.path)
-                    break
-                except PermissionError:
-                    if attempt == 9:
-                        raise
-                    import time
-                    time.sleep(0.05 * (attempt + 1))
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        self._docs().put(self.DOC_KEY, {"version": 1, "schedules": items}, mirror=self.path)
 
     def list(self) -> list[dict]:
         with self.lock:

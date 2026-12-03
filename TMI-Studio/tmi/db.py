@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from tmi.db_core import connect, migrate_all
+from tmi.db_core.consolidate import consolidate_legacy
+from tmi.db_core.schemas import APP_DB, APP_DB_COMPONENTS
 from tmi.util import now
 
 
@@ -201,44 +205,13 @@ class Database:
         self._lock = threading.Lock()
         self._closed = False
         self._message_scope = threading.local()
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(SCHEMA)
-        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(agents)")}
-        if "memory" not in columns:
-            self._conn.execute("ALTER TABLE agents ADD COLUMN memory TEXT NOT NULL DEFAULT ''")
-        if "enabled_tools" not in columns:
-            self._conn.execute("ALTER TABLE agents ADD COLUMN enabled_tools TEXT NOT NULL DEFAULT 'status,jobs,estimate,produce'")
-        job_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(jobs)")}
-        job_defaults = {
-            "progress_done": "INTEGER NOT NULL DEFAULT 0",
-            "progress_total": "INTEGER NOT NULL DEFAULT 0",
-            "progress_message": "TEXT NOT NULL DEFAULT ''",
-            "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
-            "attempt": "INTEGER NOT NULL DEFAULT 1",
-        }
-        for column, definition in job_defaults.items():
-            if column not in job_columns:
-                self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
-        message_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}
-        if "conversation_id" not in message_columns:
-            self._conn.execute("ALTER TABLE messages ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''")
-        tool_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tool_executions)")}
-        if "conversation_id" not in tool_columns:
-            self._conn.execute("ALTER TABLE tool_executions ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''")
-        conversation_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(conversations)")}
-        if "active_project_id" not in conversation_columns:
-            self._conn.execute("ALTER TABLE conversations ADD COLUMN active_project_id TEXT NOT NULL DEFAULT ''")
-        approval_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(approvals)")}
-        for column in ("source", "tool", "title", "detail"):  # one approval inbox (tmi.approval_inbox)
-            if column not in approval_columns:
-                default = "'gate'" if column == "source" else "''"
-                self._conn.execute(f"ALTER TABLE approvals ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}")
-        task_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(universal_tasks)")}
-        for column in ("plan_json", "estimate_json"):
-            if column not in task_columns:
-                self._conn.execute(f"ALTER TABLE universal_tasks ADD COLUMN {column} TEXT NOT NULL DEFAULT '{{}}'")
+        # One shared connection (WAL, foreign keys, busy timeout) serialised by self._lock; the schema is
+        # brought to head by the versioned migrations (tmi/db_core/schemas.py: studio v1 = the layout this
+        # class created before, so any existing studio.db upgrades in place).
+        self._conn = connect(path, shared=True)
+        migrate_all(self._conn, APP_DB_COMPONENTS)
+        if path.name == APP_DB:  # one-time copy of tasks.db / orchestrator.db into this file
+            consolidate_legacy(self._conn, path.parent)
         for row in self._conn.execute("SELECT DISTINCT agent_id FROM messages WHERE conversation_id = ''").fetchall():
             agent_id = row[0]
             conversation_id = uuid.uuid4().hex[:12]
@@ -292,9 +265,46 @@ class Database:
             cur = self._conn.execute(sql, params)
             rows = cur.fetchall() if cur.description is not None else []
             result = _QueryResult(rows, cur.rowcount, cur.lastrowid)
-            if commit:
+            if commit or self._conn.in_transaction:  # never leave a write lock open on the shared file
                 self._conn.commit()
             return result
+
+    # ---- audit_events / model_usage (studio migration v2) -------------------------------------
+    def _audit_locked(self, kind: str, action: str, *, subject_type: str = "", subject_id: str = "",
+                      detail: dict | None = None, actor: str = "system") -> None:
+        self._conn.execute(
+            "INSERT INTO audit_events (ts, kind, action, actor, subject_type, subject_id, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (now(), kind, action, actor, subject_type, subject_id,
+             json.dumps(detail or {}, ensure_ascii=False, default=str)[:4000]))
+
+    def record_audit(self, kind: str, action: str, *, subject_type: str = "", subject_id: str = "",
+                     detail: dict | None = None, actor: str = "system") -> None:
+        """Append one audit event (never store secret values in ``detail``)."""
+        with self._lock, self._conn:
+            if self._closed:
+                raise RuntimeError("Database is closed")
+            self._audit_locked(kind, action, subject_type=subject_type, subject_id=subject_id,
+                               detail=detail, actor=actor)
+
+    def audit_events(self, *, kind: str | None = None, limit: int = 100) -> list[dict]:
+        sql, params = "SELECT * FROM audit_events", []
+        if kind:
+            sql += " WHERE kind = ?"
+            params.append(kind)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        rows = self._execute(sql, tuple(params)).fetchall()
+        return [{**dict(r), "detail": json.loads(r["detail"] or "{}")} for r in rows]
+
+    def model_usage(self, *, provider: str | None = None, limit: int = 200) -> list[dict]:
+        sql, params = "SELECT * FROM model_usage", []
+        if provider:
+            sql += " WHERE provider = ?"
+            params.append(provider)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        return [dict(r) for r in self._execute(sql, tuple(params)).fetchall()]
 
     def record_command_execution(self, record: dict) -> dict:
         self._execute(
@@ -818,24 +828,31 @@ class Database:
             "title": title,
             "detail": detail,
         }
-        self._execute(
-            """INSERT INTO approvals
-               (id, kind, provider, operation, amount_usd, episode_id, stage, status, note, created_at, updated_at,
-                source, tool, title, detail)
-               VALUES
-               (:id, :kind, :provider, :operation, :amount_usd, :episode_id, :stage, :status, :note, :created_at,
-                :updated_at, :source, :tool, :title, :detail)""",
-            approval,
-            commit=True,
-        )
+        with self._lock, self._conn:
+            if self._closed:
+                raise RuntimeError("Database is closed")
+            self._conn.execute(
+                """INSERT INTO approvals
+                   (id, kind, provider, operation, amount_usd, episode_id, stage, status, note, created_at, updated_at,
+                    source, tool, title, detail)
+                   VALUES
+                   (:id, :kind, :provider, :operation, :amount_usd, :episode_id, :stage, :status, :note, :created_at,
+                    :updated_at, :source, :tool, :title, :detail)""",
+                approval,
+            )
+            self._audit_locked("approval", f"approval.{status}", subject_type="approval", subject_id=approval["id"],
+                               detail={"kind": kind, "source": source, "provider": provider, "operation": operation,
+                                       "tool": tool, "amount_usd": float(amount_usd)})
         return approval
 
     def set_approval_status(self, approval_id: str, status: str) -> None:
-        self._execute(
-            "UPDATE approvals SET status = ?, updated_at = ? WHERE id = ?",
-            (status, now(), approval_id),
-            commit=True,
-        )
+        with self._lock, self._conn:
+            if self._closed:
+                raise RuntimeError("Database is closed")
+            cur = self._conn.execute("UPDATE approvals SET status = ?, updated_at = ? WHERE id = ?",
+                                     (status, now(), approval_id))
+            if cur.rowcount:
+                self._audit_locked("approval", f"approval.{status}", subject_type="approval", subject_id=approval_id)
 
     def get_approval(self, approval_id: str) -> dict | None:
         row = self._execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
@@ -874,30 +891,39 @@ class Database:
         approval_id: str,
         note: str,
     ) -> int:
-        result = self._execute(
-            """INSERT INTO ledger
-               (ts, episode_id, provider, operation, estimated_usd, actual_usd, mock, approval_id, note)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                now(),
-                episode_id,
-                provider,
-                operation,
-                estimated_usd,
-                actual_usd,
-                1 if mock else 0,
-                approval_id,
-                note,
-            ),
-            commit=True,
-        )
-        return int(result.lastrowid)
+        stamp = now()
+        with self._lock, self._conn:
+            if self._closed:
+                raise RuntimeError("Database is closed")
+            cur = self._conn.execute(
+                """INSERT INTO ledger
+                   (ts, episode_id, provider, operation, estimated_usd, actual_usd, mock, approval_id, note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (stamp, episode_id, provider, operation, estimated_usd, actual_usd, 1 if mock else 0,
+                 approval_id, note),
+            )
+            ledger_id = int(cur.lastrowid)
+            # model_usage: one row per gate-ledger call (provider usage going forward; tokens when known)
+            run = re.search(r"\brun:([A-Za-z0-9_.:-]{1,80})", note or "")
+            self._conn.execute(
+                "INSERT INTO model_usage (ts, ledger_id, provider, operation, run_id, episode_id, approval_id, "
+                "estimated_usd, actual_usd, mock, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (stamp, ledger_id, provider, operation, run.group(1).rstrip(";") if run else "", episode_id or "",
+                 approval_id or "", estimated_usd, actual_usd, 1 if mock else 0,
+                 "mock" if mock else ("reserved" if actual_usd is None else "charged")))
+        return ledger_id
 
     def update_ledger_entry(self, ledger_id: int, *, actual_usd: float | None, note: str) -> None:
         """Finalize one pre-call reservation; an unknown charge stays NULL."""
-        result = self._execute(
-            "UPDATE ledger SET actual_usd = ?, note = ? WHERE id = ? AND actual_usd IS NULL",
-            (actual_usd, note, ledger_id), commit=True)
+        with self._lock, self._conn:
+            if self._closed:
+                raise RuntimeError("Database is closed")
+            result = self._conn.execute(
+                "UPDATE ledger SET actual_usd = ?, note = ? WHERE id = ? AND actual_usd IS NULL",
+                (actual_usd, note, ledger_id))
+            if result.rowcount == 1:
+                self._conn.execute("UPDATE model_usage SET actual_usd = ?, status = ? WHERE ledger_id = ?",
+                                   (actual_usd, "unknown" if actual_usd is None else "charged", ledger_id))
         if result.rowcount != 1:
             raise ValueError("Metered ledger reservation is missing or already finalized")
 

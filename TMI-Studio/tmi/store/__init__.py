@@ -36,11 +36,9 @@ def _make_engine(url: str) -> Engine:
 
     @event.listens_for(engine, "connect")
     def _pragmas(dbapi_conn, _record):  # pragma: no cover - trivial
-        cur = dbapi_conn.cursor()
-        cur.execute("PRAGMA journal_mode=WAL")
-        cur.execute("PRAGMA foreign_keys=ON")
-        cur.execute("PRAGMA busy_timeout=30000")
-        cur.close()
+        from tmi.db_core.connection import apply_pragmas  # same pragmas as every other store
+
+        apply_pragmas(dbapi_conn, wal=":memory:" not in url)
 
     return engine
 

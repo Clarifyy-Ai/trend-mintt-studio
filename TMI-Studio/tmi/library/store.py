@@ -134,11 +134,12 @@ class Library:
         self.previewer = previewer or _pillow_thumb
         self.on_added = on_added  # e.g. routines.emit_event("library.file_added", item)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(self.root / "library.db"), check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
+        from tmi.db_core import connect, migrate
+        from tmi.db_core.schemas import LIBRARY
+
+        self._db = connect(self.root / "library.db", shared=True)  # WAL + pragmas; access serialised by self._lock
         with self._lock:
-            self._db.executescript(_SCHEMA)
-            self._db.commit()
+            migrate(self._db, LIBRARY)  # v1 = the schema this store created before (tmi/db_core/schemas.py)
 
     def close(self) -> None:
         with self._lock:

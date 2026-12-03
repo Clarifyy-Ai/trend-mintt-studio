@@ -209,6 +209,8 @@ def create_app(studio=None) -> FastAPI:
     app.include_router(importlib.import_module("tmi.web.routes_documents").build_router(app, studio))
     app.include_router(importlib.import_module("tmi.web.routes_orchestrator").build_router(app, studio))
     app.include_router(importlib.import_module("tmi.web.routes_operator").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_dashboard").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_database").build_router(app, studio))
     # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
     # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
     app.state.local_session = _pinned_token() or secrets.token_urlsafe(32)

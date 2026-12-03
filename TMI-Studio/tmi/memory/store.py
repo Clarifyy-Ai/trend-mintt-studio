@@ -110,11 +110,12 @@ class MemoryStore:
         self.summarizer = summarizer or _mock_summarizer
         self.embedder = embedder
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(self.path), check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
+        from tmi.db_core import connect, migrate
+        from tmi.db_core.schemas import MEMORY
+
+        self._db = connect(self.path, shared=True)  # WAL + pragmas; access serialised by self._lock
         with self._lock:
-            self._db.executescript(_SCHEMA)
-            self._db.commit()
+            migrate(self._db, MEMORY)  # v1 = the schema this store created before (tmi/db_core/schemas.py)
 
     def close(self) -> None:
         with self._lock:

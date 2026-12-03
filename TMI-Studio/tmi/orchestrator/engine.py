@@ -86,7 +86,7 @@ class Orchestrator:
         self.studio = studio
         self.data_dir = Path(data_dir or studio.settings.data_dir)
         self._secret_src = secrets
-        self.store = OrchestratorStore(self.data_dir / "orchestrator.db", self.secret_values)
+        self.store = OrchestratorStore(self.data_dir / "studio.db", self.secret_values)  # the app DB (tmi.db_core)
         self._tools = tools
         self.registry = AgentRegistry(self.store, known_tools=lambda: set(self.tools()))
         self.llm_factory = llm_factory
