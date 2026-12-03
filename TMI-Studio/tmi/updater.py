@@ -1,8 +1,9 @@
 """Local/network-folder update check (no internet download, user-initiated only).
 
-Looks for releases named TMI-Studio-Setup-<version>.exe in TMI_UPDATE_DIR (default:
-<install dir>/../releases is NOT assumed; the folder must be configured) and offers
-the newest one if it is newer than the running app.
+Looks for TrendMinttStudio-Setup-<version>.exe in TMI_UPDATE_DIR. Older folders
+may still use TMI-Studio-Setup-<version>.exe. The folder must be configured;
+the install directory's sibling releases folder is not assumed. Offers the newest
+installer that is newer than the running app.
 
 Before launching (SECURITY_AUDIT S14) the installer must match the SHA-256 in its sidecar
 ``<installer>.sha256`` (written by tools/build_installer.py), and its Authenticode signature is
@@ -20,7 +21,12 @@ from pathlib import Path
 
 from tmi import __version__
 
-INSTALLER_RE = re.compile(r"^TMI-Studio-Setup-(\d+)\.(\d+)\.(\d+)\.exe$", re.IGNORECASE)
+# The public installer is TrendMinttStudio-Setup-<version>.exe. Older local
+# update folders still use the TMI-Studio-Setup- prefix.
+INSTALLER_RE = re.compile(
+    r"^(?:TMI-Studio-Setup|TrendMinttStudio-Setup)-(\d+)\.(\d+)\.(\d+)\.exe$",
+    re.IGNORECASE,
+)
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -54,7 +60,7 @@ def check(current: str = __version__, folder: Path | None = None) -> dict:
     folder = folder if folder is not None else update_dir()
     if folder is None:
         return {"current": current, "configured": False, "available": False,
-                "message": "Set TMI_UPDATE_DIR to a folder containing TMI-Studio-Setup-<version>.exe."}
+                "message": "Set TMI_UPDATE_DIR to a folder containing TrendMinttStudio-Setup-<version>.exe."}
     found = find_installers(folder)
     if not found:
         return {"current": current, "configured": True, "available": False, "message": "No installers found."}

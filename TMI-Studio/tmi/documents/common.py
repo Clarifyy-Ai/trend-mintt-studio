@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from tmi.paths import project_root
+from tmi.paths import resource_path
 
 # ---- limits (override with env) ---------------------------------------------------
 MAX_READ_BYTES = int(os.environ.get("TMI_DOC_MAX_BYTES") or 200_000_000)  # 200 MB per input file
@@ -37,8 +37,8 @@ MINT = "#2BB673"
 LIME = "#A0F21D"
 INK = "#121714"
 SOFT = "#EAF5DF"
-FONTS_DIR = project_root() / "assets" / "fonts"
-LOGO_PATH = project_root() / "tmi" / "web" / "static" / "brand" / "logo.png"
+FONTS_DIR = resource_path("assets", "fonts")
+LOGO_PATH = resource_path("tmi", "web", "static", "brand", "logo.png")
 TELUGU_FONT = "Noto Sans Telugu"
 _TELUGU_RE = re.compile(r"[ఀ-౿]")
 

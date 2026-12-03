@@ -1,28 +1,27 @@
 # TMI Studio installer
 
 Per-user Inno Setup installer (no admin). Installs to `%LOCALAPPDATA%\Programs\TMI Studio`,
-adds a Start Menu shortcut and an optional Desktop shortcut. User data in
+adds a Start Menu shortcut and a Desktop shortcut (selected by default; that page
+can turn the desktop icon off). User data in
 `%LOCALAPPDATA%\TrendMinttStudio` is never touched by install or uninstall.
 
 ## Build
 
-1. Build the app exe so `dist-web\TMI Studio\TMI Studio.exe` exists.
-2. Run `.venv\Scripts\python.exe tools\assemble_windows_release.py` to create
-   and validate `dist-web-complete\TMI Studio`. This includes the current
-   assets, branding and FFmpeg/FFprobe binaries detected on PATH. It does not
-   copy credentials, databases, or owner media.
-3. Install Inno Setup 6 once (not done automatically):
-   `winget install --id JRSoftware.InnoSetup --exact --source winget`
-4. Run `.venv\Scripts\python.exe tools\build_installer.py --version 0.6.0`
-5. Output: `releases\TMI-Studio-Setup-0.6.0.exe`
+See `BUILDING.md` for the full local and CI steps. The short version:
 
-The builder refuses an incomplete release folder. Playwright's Chromium browser
-is a separate one-time dependency and is not included in this installer.
+1. Install Python 3.11, Node.js, FFmpeg and Inno Setup 6.
+2. Run `.venv\Scripts\python.exe tools\build_windows_release.py`
+3. Output: `releases\TrendMinttStudio-Setup-<version>.exe`
+
+The builder refuses an incomplete release folder. Chromium is copied in when
+`packaging\playwright-browsers` contains a Playwright Chromium build. If it
+does not, the installed app downloads Chromium on first browser use into
+`%LOCALAPPDATA%\TrendMinttStudio\ms-playwright` and still opens if that download fails.
 
 ## Updating
 
 1. Bump the application version, then rebuild and assemble the release folder.
-2. Rebuild the exe and the installer, publish the new `TMI-Studio-Setup-X.Y.Z.exe`.
+2. Rebuild the exe and the installer, publish the new `TrendMinttStudio-Setup-X.Y.Z.exe`.
 3. Users run the new installer over the old one: the fixed `AppId` makes it an in-place
    upgrade (close TMI Studio first). Settings and data are preserved.
 

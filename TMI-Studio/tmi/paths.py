@@ -8,9 +8,38 @@ from pathlib import Path
 
 
 def project_root() -> Path:
+    """Source checkout, or the folder that contains the frozen executable.
+
+    Writable data does not live here. Use data_dir().
+    """
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[1]
+
+
+def bundle_dir() -> Path:
+    """PyInstaller payload (``_internal`` / ``sys._MEIPASS``), else the source checkout."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
+    return project_root()
+
+
+def resource_path(*parts: str) -> Path:
+    """Locate a read-only resource shipped beside the exe or inside the frozen bundle.
+
+    The install directory wins when the file was copied there (assets, brand, skills).
+    Otherwise the PyInstaller bundle is used (frontend build, migrations).
+    """
+    rel = Path(*parts)
+    installed = project_root() / rel
+    bundled = bundle_dir() / rel
+    if installed.exists():
+        return installed
+    if bundled.exists():
+        return bundled
+    return installed
 
 
 APP_DIR_NAME = "TrendMinttStudio"

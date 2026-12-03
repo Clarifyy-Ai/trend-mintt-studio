@@ -1,0 +1,125 @@
+name: Windows installer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-installer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  installer:
+    name: Build TrendMinttStudio installer
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    defaults:
+      run:
+        working-directory: TMI-Studio
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: TMI-Studio/packaging/requirements-freeze.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: TMI-Studio/frontend/package-lock.json
+
+      - name: Install Inno Setup 6
+        working-directory: ${{ github.workspace }}
+        run: choco install innosetup --yes --no-progress
+
+      - name: Install pinned FFmpeg 9.1 essentials
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          $zip = "ffmpeg-9.1-essentials_build.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/$zip"
+          $expected = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $expected) { throw "FFmpeg hash mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath ffmpeg-dist
+          $bin = (Resolve-Path "ffmpeg-dist\*\bin").Path
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & "$bin\ffmpeg.exe" -version
+          & "$bin\ffprobe.exe" -version
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install -r packaging\requirements-freeze.txt
+
+      - name: Build installer
+        run: .\.venv\Scripts\python.exe tools\build_windows_release.py
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $python = Join-Path (Get-Location) ".venv/Scripts/python.exe"
+          $version = (& $python -c "import tmi; print(tmi.__version__)").Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Unexpected version '$version'" }
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "version=$version`n")
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            if ($tag -ne "v$version") {
+              throw "Tag $tag does not match tmi.__version__ $version. Expected v$version."
+            }
+          }
+          $installer = "releases\TrendMinttStudio-Setup-$version.exe"
+          if (-not (Test-Path $installer)) { throw "Missing $installer" }
+
+      - name: Add stable download name
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          $src = "releases\TrendMinttStudio-Setup-$version.exe"
+          Copy-Item $src "releases\TrendMinttStudio-Setup.exe"
+          $hash = (Get-FileHash "releases\TrendMinttStudio-Setup.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  TrendMinttStudio-Setup.exe" | Set-Content -Encoding ascii "releases\TrendMinttStudio-Setup.exe.sha256"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrendMinttStudio-Setup-${{ steps.ver.outputs.version }}
+          if-no-files-found: error
+          path: |
+            TMI-Studio/releases/TrendMinttStudio-Setup-${{ steps.ver.outputs.version }}.exe
+            TMI-Studio/releases/TrendMinttStudio-Setup-${{ steps.ver.outputs.version }}.exe.sha256
+            TMI-Studio/releases/TrendMinttStudio-Setup.exe
+            TMI-Studio/releases/TrendMinttStudio-Setup.exe.sha256
+
+  release:
+    name: Attach installer to the GitHub Release
+    needs: installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TrendMinttStudio-Setup-${{ needs.installer.outputs.version }}
+          path: release-assets
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

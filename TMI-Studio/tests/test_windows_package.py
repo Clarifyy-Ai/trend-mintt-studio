@@ -35,6 +35,18 @@ def test_package_rejects_owner_secrets_but_allows_certifi_ca(tmp_path, monkeypat
         package.validate_package(tmp_path)
 
 
+def test_package_allows_browser_vendor_files_but_not_env(tmp_path, monkeypatch):
+    _fake_complete(tmp_path)
+    monkeypatch.setattr(package, "_check_tool", lambda _path: None)
+    pem = tmp_path / "playwright-browsers" / "chromium-1" / "chrome.pem"
+    pem.parent.mkdir(parents=True)
+    pem.write_text("vendor certificate", encoding="utf-8")
+    package.validate_package(tmp_path)
+    (tmp_path / "playwright-browsers" / ".env").write_text("SECRET=1", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Private file"):
+        package.validate_package(tmp_path)
+
+
 def test_set_aside_renames_never_deletes(tmp_path):
     release = tmp_path / "TMI Studio"
     release.mkdir()

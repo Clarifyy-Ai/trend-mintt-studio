@@ -61,6 +61,10 @@ Assemble the complete Windows folder before testing or building an installer:
 Run the executable in `dist-web-complete\TMI Studio\`. The raw `dist-web` build
 may lack FFmpeg and the FriBiDi DLL needed for Telugu rendering.
 
+The downloadable installer is `releases\TrendMinttStudio-Setup-<version>.exe`
+(Start menu shortcut, desktop shortcut, uninstaller). `BUILDING.md` covers a
+local build and the GitHub Actions release.
+
 Browser features need Chromium for Playwright:
 
 ```powershell

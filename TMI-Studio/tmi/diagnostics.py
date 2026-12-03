@@ -73,7 +73,13 @@ def _playwright_chromium() -> dict:
         found = any(p.name.startswith("chromium") for p in Path(base).iterdir())
     except OSError:
         found = False
-    return {"available": found, "version": "", "detail": "" if found else "run: playwright install chromium"}
+    if found:
+        detail = ""
+    elif getattr(sys, "frozen", False):
+        detail = "Chromium downloads on first browser use"
+    else:
+        detail = "run: playwright install chromium"
+    return {"available": found, "version": "", "detail": detail}
 
 
 def detect_runtimes(runner=subprocess.run, which=shutil.which, find_spec=importlib.util.find_spec) -> dict:

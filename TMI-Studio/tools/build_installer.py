@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
     rc = subprocess.call(cmd)
     if rc == 0:
-        installer = ROOT / 'releases' / f'TMI-Studio-Setup-{args.version}.exe'
+        installer = ROOT / "releases" / f"TrendMinttStudio-Setup-{args.version}.exe"
         print(f"Installer: {installer}")
         if installer.is_file():  # sidecar checksum the in-app updater verifies before launching (S14)
             import hashlib

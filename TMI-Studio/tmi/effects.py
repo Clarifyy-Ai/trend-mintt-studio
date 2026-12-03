@@ -38,7 +38,10 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from tmi.paths import project_root
+
+# Frozen builds keep assets beside the executable, not next to this module.
+PROJECT_ROOT = project_root()
 LUT_DIR = PROJECT_ROOT / "assets" / "luts"
 FONT_DIR = PROJECT_ROOT / "assets" / "fonts"
 TELUGU_FONT = FONT_DIR / "NotoSansTelugu-Regular.ttf"
