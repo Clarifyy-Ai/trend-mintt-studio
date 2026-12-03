@@ -13,6 +13,15 @@ def check_updates():
     return updater.check()
 
 
+@router.post("/download")
+def download_update():
+    try:
+        info = updater.check()
+        return updater.download_release(info)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @router.post("/launch")
 def launch_update(body: dict = Body(...)):
     try:

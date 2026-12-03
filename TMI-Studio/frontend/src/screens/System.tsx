@@ -199,19 +199,24 @@ export function Diagnostics() {
 export function Updates() {
   const { t } = useTranslation();
   const u = useQuery({ queryKey: ["updates"], queryFn: api.updates.check, enabled: false });
+  const download = useMutation({ mutationFn: () => api.updates.download() });
   const launch = useMutation({ mutationFn: (file: string) => api.updates.launch(file) });
   const newer = u.data?.available && u.data.file;
+  const fromGitHub = u.data?.source === "github";
   return (
     <Screen title={t("updates.title")}>
       <div className="card space-y-3">
         <button type="button" className="btn-primary" onClick={() => void u.refetch()} disabled={u.isFetching}>{t("updates.check")}</button>
-        <ErrorLine error={u.error ?? launch.error} />
+        <ErrorLine error={u.error ?? download.error ?? launch.error} />
         {u.data && (
           <div role="status">
             <p>{t("updates.current")}: <b>{u.data.current}</b></p>
-            <p className="muted">{u.data.configured ? u.data.message : t("updates.notConfigured")}</p>
-            {newer && <button type="button" className="btn mt-2" onClick={() => launch.mutate(u.data!.file!)}>{t("updates.install", { version: u.data.latest })}</button>}
-            {launch.data && <p className="muted mt-1 text-sm">{String(launch.data.message ?? "")}</p>}
+            <p className="muted">{u.data.offline ? t("updates.offline") : u.data.configured ? u.data.message : t("updates.notConfigured")}</p>
+            {u.data.html_url && <p className="text-sm"><a href={u.data.html_url}>{u.data.html_url}</a></p>}
+            {newer && fromGitHub && <button type="button" className="btn mt-2" onClick={() => download.mutate()} disabled={download.isPending}>{t("updates.download", { version: u.data.latest })}</button>}
+            {newer && !fromGitHub && <button type="button" className="btn mt-2" onClick={() => launch.mutate(u.data!.file!)}>{t("updates.install", { version: u.data.latest })}</button>}
+            {download.data && <button type="button" className="btn mt-2" onClick={() => launch.mutate(download.data.file)}>{t("updates.install", { version: u.data?.latest })}</button>}
+            {launch.data && <p className="muted mt-1 text-sm">{String(launch.data.message ?? launch.data.launched ?? "")}</p>}
           </div>
         )}
       </div>

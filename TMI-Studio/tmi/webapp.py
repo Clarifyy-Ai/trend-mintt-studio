@@ -155,6 +155,27 @@ def start_server(port: int):
     return server, thread, launch_url
 
 
+_INSTANCE_LOCK = None
+
+
+def hold_single_instance() -> bool:
+    """Return False when another Trend Mintt Studio process already owns this data folder."""
+    global _INSTANCE_LOCK
+    import os
+    import sys
+
+    if os.environ.get("TMI_ALLOW_MULTI") == "1" or "pytest" in sys.modules:
+        return True
+    from tmi.instance_lock import SingleInstance
+    from tmi.paths import data_dir
+
+    lock = SingleInstance(data_dir().parent / "instance.lock")
+    if not lock.acquire():
+        return False
+    _INSTANCE_LOCK = lock
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tmi-web")
     parser.add_argument("--browser", action="store_true", help="Open in the default browser instead of a window")
@@ -163,6 +184,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--background", action="store_true", help="Start hidden in the tray (start with Windows)")
     args = parser.parse_args(argv)
     _ensure_stdio()
+    if not hold_single_instance():
+        _tell_user("Trend Mintt Studio is already open. Use that window, or close it before starting another copy.",
+                   dialog=not args.headless)
+        return 3
     try:
         port = choose_port(args.port)
     except PortBusy as exc:

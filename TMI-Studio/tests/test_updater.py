@@ -51,7 +51,7 @@ def test_launch_verifies_sha256_before_running(tmp_path, monkeypatch):
 
     launched = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: launched.append(a))
-    name = "TMI-Studio-Setup-0.7.0.exe"
+    name = "TMI-Studio-Setup-0.8.0.exe"
     _mk(tmp_path, name)
     with pytest.raises(ValueError, match="checksum"):
         updater.launch(name, tmp_path, signature_check=lambda p: "NotSigned")

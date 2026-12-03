@@ -35,5 +35,6 @@ export const ROUTES: RouteDef[] = [
   { path: "/voice", key: "voice", icon: "mic", live: true, group: "more" },
   { path: "/shop", key: "commerce", icon: "dollar", live: true, group: "more" },
   { path: "/account", key: "account", icon: "agents", live: true, group: "more" },
-  { path: "/onboarding", key: "onboarding", icon: "sparkle", live: false, group: "more" },
+  { path: "/help", key: "help", icon: "book", live: true, group: "system" },
+  { path: "/welcome", key: "onboarding", icon: "sparkle", live: true, group: "more" },
 ];

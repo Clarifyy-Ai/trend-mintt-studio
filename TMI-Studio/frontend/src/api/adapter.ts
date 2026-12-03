@@ -231,7 +231,15 @@ export const api = {
   },
   updates: {
     check: () => request<UpdateInfo>("/api/update"),
+    download: () => request<{ file: string; folder: string }>("/api/update/download", { method: "POST" }),
     launch: (file: string) => request<Record<string, unknown>>("/api/update/launch", { method: "POST", body: { file } }),
+  },
+  product: {
+    status: () => request<import("./types").ProductStatus>("/api/product/status"),
+    complete: () => request<import("./types").ProductStatus>("/api/product/onboarding/complete", { method: "POST" }),
+    selfTest: () => request<{ ok: boolean; at: string; checks: import("./types").ProductCheck[] }>("/api/product/self-test", { method: "POST" }),
+    guide: () => request<{ markdown: string }>("/api/guide"),
+    openLogs: () => request<{ path: string }>("/api/support/open-logs", { method: "POST" }),
   },
   media: { list: (limit = 120) => request<{ media: MediaItem[] }>(`/api/media?limit=${limit}`).then((d) => d.media) },
   projects: {
