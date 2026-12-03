@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, type ComponentType, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter, Route, Routes } from "react-router-dom";
+import { api } from "./api/adapter";
 import { ApiError } from "./api/http";
 import { Layout } from "./components/Layout";
 import { Loading } from "./components/common";
@@ -41,6 +42,8 @@ const AgentsDirectory = lazy(() => import("./screens/AgentsDirectory"));
 const Home = lazy(() => import("./screens/Home"));
 const Spend = lazy(() => import("./screens/Spend"));
 const ComputerScreen = lazy(() => import("./screens/ComputerScreen"));
+const Welcome = lazy(() => import("./screens/Guide").then((m) => ({ default: m.Welcome })));
+const Help = lazy(() => import("./screens/Guide").then((m) => ({ default: m.Help })));
 
 const FEATURES: [string, string][] = [
   ["/approvals/actions", "ApprovalsInbox"], ["/memory", "MemoryScreen"], ["/skills", "SkillsScreen"], ["/routines", "RoutinesScreen"],
@@ -49,7 +52,6 @@ const FEATURES: [string, string][] = [
   ["/coding", "CodingScreen"], ["/shop", "CommerceScreen"], ["/account", "AccountScreen"],
 ];
 const FEATURE_EL = FEATURES.map(([path, name]) => ({ path, C: pick(F, name as never) }));
-const Shell = pick(Agents, "Shell") as unknown as ComponentType<{ titleKey: string; path: string; descKey: string }>;
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,6 +86,7 @@ class ScreenBoundary extends Component<{ children: ReactNode }, { error: Error |
         <div className="mt-4 flex justify-center gap-2">
           <button type="button" className="btn-primary" onClick={() => window.location.reload()}>{i18n.t("ui.reload")}</button>
           {!stale && <button type="button" className="btn" onClick={() => this.setState({ error: null })}>{i18n.t("common.retry")}</button>}
+          <button type="button" className="btn" onClick={() => void api.product.openLogs()}>{i18n.t("ui.openLogs")}</button>
         </div>
       </div>
     );
@@ -123,7 +126,9 @@ export default function App() {
               <Route path="/code" element={<Code />} />
               <Route path="/documentary" element={<Documentary />} />
               {FEATURE_EL.map(({ path, C }) => <Route key={path} path={path} element={<C />} />)}
-              <Route path="/onboarding" element={<Shell titleKey="nav.onboarding" path="/me" descKey="shell.onboarding" />} />
+              <Route path="/welcome" element={<Welcome />} />
+              <Route path="/help" element={<Help />} />
+              <Route path="/onboarding" element={<Welcome />} />
               <Route path="*" element={<Home />} />
             </Routes>
           </Suspense>

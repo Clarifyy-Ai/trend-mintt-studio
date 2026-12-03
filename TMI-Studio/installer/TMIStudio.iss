@@ -2,7 +2,7 @@
 ; Build with: .venv\Scripts\python.exe tools\build_windows_release.py
 #define AppName "TMI Studio"
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.7.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist-web-complete\TMI Studio"

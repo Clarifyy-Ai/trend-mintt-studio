@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "dist-web" / "TMI Studio"
 RELEASE = ROOT / "dist-web-complete" / "TMI Studio"
 RESOURCE_DIRS = ("assets", "brand", "config", "docs", "skills")
-ROOT_DOCS = ("README.md", "PRIVACY.md", "TERMS.md")
+ROOT_DOCS = ("README.md", "PRIVACY.md", "TERMS.md", "USER_GUIDE.md")
 BROWSER_SRC = ROOT / "packaging" / "playwright-browsers"
 # Third-party trees ship certificate material that is not an owner secret.
 VENDOR_SCAN_SKIP = ("playwright-browsers/", "_internal/playwright/", "_internal/certifi/")
@@ -35,6 +35,7 @@ REQUIRED_FILES = (
     "tools/ffprobe.exe",
     "PRIVACY.md",
     "TERMS.md",
+    "USER_GUIDE.md",
 )
 
 

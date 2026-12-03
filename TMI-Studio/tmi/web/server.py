@@ -36,7 +36,9 @@ MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", 
 MEDIA_ROOTS = {"episodes", "video_projects", "chat_files", "input_center", "universal_outputs", "media"}
 SESSION_COOKIE = "tmi_local_session"
 SETTING_FIELDS = {"TMI_PROVIDER_MODE", "TMI_BUDGET_INR", "TMI_ALLOW_LIVE_RUN",
-                  "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL", "TMI_OPENAI_IMAGE_MODEL"}
+                  "TMI_OLLAMA_FALLBACK", "TMI_OLLAMA_MODEL", "TMI_OPENAI_IMAGE_MODEL",
+                  "TMI_CHAT_PROVIDER", "TMI_OPENAI_MODEL", "TMI_GEMINI_MODEL",
+                  "TMI_SUPABASE_URL", "TMI_SUPABASE_MODE"}
 
 # name -> callable(studio, payload: dict) -> dict
 TOOL_REGISTRY: dict[str, Callable] = {}
@@ -191,6 +193,13 @@ def create_app(studio=None) -> FastAPI:
         from tmi.studio import Studio
 
         studio = Studio.open(data_path=data_dir(), start_workers=True)
+    try:
+        from tmi.observability.logging import configure, register_secret_provider
+
+        configure(studio.settings.data_dir)
+        register_secret_provider(lambda: studio.settings.secret_values())
+    except Exception:
+        pass
     load_tools()
     _setup_tool_modules(studio)
     try:
@@ -213,6 +222,7 @@ def create_app(studio=None) -> FastAPI:
     app.include_router(importlib.import_module("tmi.web.routes_orchestrator").build_router(app, studio))
     app.include_router(importlib.import_module("tmi.web.routes_operator").build_router(app, studio))
     app.include_router(importlib.import_module("tmi.web.routes_dashboard").build_router(app, studio))
+    app.include_router(importlib.import_module("tmi.web.routes_product").router)
     app.include_router(importlib.import_module("tmi.web.routes_database").build_router(app, studio))
     # Per-launch API token: sent as an HttpOnly cookie (browser) or `Authorization: Bearer` (tools/tests).
     # It is never handed to an anonymous GET /; the window exchanges a one-time bootstrap token for it.
@@ -988,6 +998,16 @@ def create_app(studio=None) -> FastAPI:
                 raise HTTPException(400, f"Unknown setting {name}")
             if name == "TMI_OPENAI_IMAGE_MODEL" and (not str(value).startswith("gpt-image-2") or len(str(value)) > 100):
                 raise HTTPException(400, "Choose a supported OpenAI image model from the connection check")
+            if name == "TMI_CHAT_PROVIDER" and str(value).strip().lower() not in ("openai", "gemini"):
+                raise HTTPException(400, "Chat provider must be openai or gemini")
+            if name == "TMI_SUPABASE_MODE" and str(value).strip().lower() not in ("off", "sync", "primary"):
+                raise HTTPException(400, "Supabase mode must be off, sync, or primary")
+            if name == "TMI_SUPABASE_URL" and value and not str(value).startswith("https://"):
+                raise HTTPException(400, "Supabase URL must start with https://")
+            if name in ("TMI_OPENAI_MODEL", "TMI_GEMINI_MODEL"):
+                from tmi.chat_brain import model_id_ok
+                if not model_id_ok(str(value)):
+                    raise HTTPException(400, "Model id must be a short name with letters, numbers, dots or dashes")
             updates[name] = str(value).strip()
         path = env_path()
         existing = parse_env_text(path.read_text(encoding="utf-8")) if path.is_file() else {}

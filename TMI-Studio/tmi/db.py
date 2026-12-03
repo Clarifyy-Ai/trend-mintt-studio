@@ -208,7 +208,20 @@ class Database:
         # One shared connection (WAL, foreign keys, busy timeout) serialised by self._lock; the schema is
         # brought to head by the versioned migrations (tmi/db_core/schemas.py: studio v1 = the layout this
         # class created before, so any existing studio.db upgrades in place).
+        from tmi.db_core.startup import quarantine_if_corrupt, schema_is_behind
+
+        self.quarantined = quarantine_if_corrupt(path)
+        self.pre_upgrade_backup = None
         self._conn = connect(path, shared=True)
+        if path.is_file() and schema_is_behind(self._conn):
+            self._conn.commit()
+            try:
+                from tmi.db_core.backup import create_backup
+
+                saved = create_backup(path.parent, kind="manual", note="Automatic copy before a schema upgrade")
+                self.pre_upgrade_backup = saved.get("name")
+            except Exception:
+                self.pre_upgrade_backup = None
         migrate_all(self._conn, APP_DB_COMPONENTS)
         if path.name == APP_DB:  # one-time copy of tasks.db / orchestrator.db into this file
             consolidate_legacy(self._conn, path.parent)
@@ -257,6 +270,13 @@ class Database:
              json.dumps(available_models or []), stamp, success), commit=True,
         )
         return self.integration_health(provider_id) or {}
+
+    def state_get(self, key: str) -> str | None:
+        row = self._execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+        return None if row is None else str(row[0] if not hasattr(row, "keys") else row["value"])
+
+    def state_set(self, key: str, value: str) -> None:
+        self._execute("INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)", (key, value), commit=True)
 
     def _execute(self, sql: str, params: tuple = (), *, commit: bool = False):
         with self._lock:

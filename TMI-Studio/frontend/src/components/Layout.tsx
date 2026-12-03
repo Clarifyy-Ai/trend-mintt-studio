@@ -31,7 +31,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
   { group: "workspace", items: [{ to: "/", key: "home", icon: "home", end: true }, { to: "/chat", key: "chat", icon: "chat" }, { to: "/tasks", key: "tasks", icon: "tasks" }, { to: "/approvals", key: "approvals", icon: "shield", badge: "approvals" }] },
   { group: "agents", items: [{ to: "/agents", key: "team", icon: "agents" }, { to: "/skills", key: "skills", icon: "wrench" }, { to: "/routines", key: "routines", icon: "repeat" }, { to: "/memory", key: "memory", icon: "brain" }] },
   { group: "studio", items: [{ to: "/files", key: "documents", icon: "file" }, { to: "/studio", key: "media", icon: "film" }, { to: "/code", key: "code", icon: "code" }, { to: "/computer", key: "computer", icon: "monitor" }] },
-  { group: "admin", items: [{ to: "/spend", key: "spend", icon: "dollar" }, { to: "/connectors", key: "connections", icon: "plug" }, { to: "/health", key: "health", icon: "pulse" }, { to: "/settings", key: "settings", icon: "settings" }] },
+  { group: "admin", items: [{ to: "/spend", key: "spend", icon: "dollar" }, { to: "/connectors", key: "connections", icon: "plug" }, { to: "/health", key: "health", icon: "pulse" }, { to: "/help", key: "help", icon: "book" }, { to: "/settings", key: "settings", icon: "settings" }] },
 ];
 /** Which nav label owns a path (for the top-bar breadcrumb). */
 function navFor(path: string): { group: string; key: string } | null {
@@ -472,6 +472,16 @@ function SessionGate() {
   );
 }
 
+function FirstRun() {
+  const nav = useNavigate();
+  const loc = useLocation();
+  const status = useQuery({ queryKey: ["product-status"], queryFn: () => api.product.status(), retry: false, staleTime: 30_000 });
+  useEffect(() => {
+    if (status.data && !status.data.onboarding_complete && loc.pathname !== "/welcome") nav("/welcome");
+  }, [status.data, loc.pathname, nav]);
+  return null;
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const loc = useLocation();
@@ -487,6 +497,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const session = useQuery({ queryKey: ["conversations", ""], queryFn: () => api.conversations.list(""), retry: false });
   if (session.error instanceof ApiError && session.error.status === 401) return <SessionGate />;
   return (
+    <>
+    <FirstRun />
     <div className="flex h-full overflow-hidden bg-bg">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded focus:bg-bg2 focus:p-2">{t("app.skip")}</a>
       <aside className={`hidden shrink-0 border-r border-line bg-[var(--rail)] transition-[width] md:block ${collapsed ? "w-[60px]" : "w-[236px]"}`}>
@@ -526,5 +538,6 @@ export function Layout({ children }: { children: ReactNode }) {
       <CommandPalette />
       <ShortcutsHelp />
     </div>
+    </>
   );
 }

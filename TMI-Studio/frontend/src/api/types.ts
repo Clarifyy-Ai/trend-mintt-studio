@@ -90,6 +90,9 @@ export interface SettingsView {
   models?: Record<string, string>;
   ollama_model?: string;
   ollama_fallback?: boolean;
+  chat_provider?: string;
+  supabase_url?: string;
+  supabase_mode?: string;
   /** Only the set/unset flag is kept; masked values from the server are dropped by the adapter. */
   keys: Record<string, KeyState>;
 }
@@ -108,7 +111,16 @@ export interface VoicePrivacy { keep_recordings_days: number; prefer_local: bool
 export interface DiagRow { id?: string; name?: string; enabled?: boolean; runtime?: string; runtime_available?: boolean; auth?: string; last_ok?: string | number | null; last_error?: string; [k: string]: unknown }
 export interface DiagnosticsReport { runtimes: Record<string, unknown>; ports: { port: number; service: string; in_use: boolean; note: string }[]; providers: DiagRow[]; connectors: DiagRow[] }
 
-export interface UpdateInfo { current: string; configured: boolean; available: boolean; latest?: string; file?: string; message?: string }
+export interface UpdateInfo {
+  current: string; configured: boolean; available: boolean; latest?: string; file?: string; message?: string;
+  source?: string; offline?: boolean; url?: string; html_url?: string;
+}
+export interface ProductCheck { id: string; label: string; ok: boolean; required: boolean; detail: string }
+export interface ProductStatus {
+  version: string; onboarding_complete: boolean; data_dir: string; log_dir: string;
+  quarantined_database: string | null; pre_upgrade_backup: string | null;
+  checks: ProductCheck[]; last_self_test: string | null;
+}
 
 export interface MediaItem { path: string; name: string; kind: string; size: number; url: string }
 

@@ -225,6 +225,8 @@
     "current": "Current version",
     "check": "Check for updates",
     "install": "Install {{version}}",
+    "download": "Download {{version}}",
+    "offline": "GitHub could not be reached. This copy keeps working offline.",
     "notConfigured": "No update folder is configured."
   },
   "code": {
@@ -666,6 +668,7 @@
     "updatedTitle": "TMI Studio was updated",
     "updatedBody": "Reload to load the latest version of this screen.",
     "crashTitle": "This screen hit an error",
+    "openLogs": "Open logs folder",
     "reload": "Reload",
     "sessionTitle": "Open TMI Studio from the desktop window",
     "sessionBody": "This page has no local session. Start TMI Studio (or use its fresh launch link) to sign in securely on this computer.",
@@ -694,6 +697,7 @@
     "n_connections": "Connections",
     "n_health": "Health",
     "n_settings": "Settings",
+    "n_help": "Help",
     "collapseNav": "Collapse sidebar",
     "expandNav": "Expand sidebar",
     "searchPlaceholder": "Search pages, chats and actions…",
